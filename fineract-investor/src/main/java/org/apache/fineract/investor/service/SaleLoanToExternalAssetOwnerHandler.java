@@ -18,22 +18,35 @@
  */
 package org.apache.fineract.investor.service;
 
+import io.github.resilience4j.retry.annotation.Retry;
 import lombok.RequiredArgsConstructor;
-import org.apache.fineract.commands.annotation.CommandType;
-import org.apache.fineract.commands.handler.NewCommandSourceHandler;
-import org.apache.fineract.infrastructure.core.api.JsonCommand;
-import org.apache.fineract.infrastructure.core.data.CommandProcessingResult;
-import org.springframework.stereotype.Service;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.fineract.command.core.Command;
+import org.apache.fineract.command.core.CommandHandler;
+import org.apache.fineract.investor.data.ExternalAssetOwnerTransferResponse;
+import org.apache.fineract.investor.data.request.ExternalAssetOwnerSaleRequest;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
+@Slf4j
+@Component
 @RequiredArgsConstructor
-@Service
-@CommandType(entity = "LOAN", action = "SALE")
-public class SaleLoanToExternalAssetOwnerHandler implements NewCommandSourceHandler {
+public class SaleLoanToExternalAssetOwnerHandler
+        implements CommandHandler<ExternalAssetOwnerSaleRequest, ExternalAssetOwnerTransferResponse> {
 
     private final ExternalAssetOwnersWriteService externalAssetOwnersWriteService;
+    private final InvestorCommandValidationService validationService;
+
+    @Retry(name = "commandExternalAssetOwnerSale", fallbackMethod = "fallback")
+    @Override
+    @Transactional
+    public ExternalAssetOwnerTransferResponse handle(Command<ExternalAssetOwnerSaleRequest> command) {
+        validationService.validate(command.getPayload());
+        return externalAssetOwnersWriteService.saleLoan(command.getPayload());
+    }
 
     @Override
-    public CommandProcessingResult processCommand(JsonCommand command) {
-        return externalAssetOwnersWriteService.saleLoanByLoanId(command);
+    public ExternalAssetOwnerTransferResponse fallback(Command<ExternalAssetOwnerSaleRequest> command, Throwable t) {
+        return CommandHandler.super.fallback(command, t);
     }
 }

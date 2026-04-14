@@ -30,6 +30,8 @@ public class ExternalAssetOwnerRequest implements Serializable {
     @Serial
     private static final long serialVersionUID = 1L;
 
+    private Long loanId;
+    private Long transferId;
     private String settlementDate;
     private String ownerExternalId;
     private String transferExternalId;
