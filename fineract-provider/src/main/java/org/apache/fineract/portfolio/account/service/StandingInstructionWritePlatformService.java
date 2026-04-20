@@ -18,15 +18,18 @@
  */
 package org.apache.fineract.portfolio.account.service;
 
-import org.apache.fineract.infrastructure.core.api.JsonCommand;
-import org.apache.fineract.infrastructure.core.data.CommandProcessingResult;
+import org.apache.fineract.portfolio.account.data.StandingInstructionCreateRequest;
+import org.apache.fineract.portfolio.account.data.StandingInstructionCreateResponse;
+import org.apache.fineract.portfolio.account.data.StandingInstructionDeleteRequest;
+import org.apache.fineract.portfolio.account.data.StandingInstructionUpdateRequest;
+import org.apache.fineract.portfolio.account.data.StandingInstructionUpdateResponse;
 
 public interface StandingInstructionWritePlatformService {
 
-    CommandProcessingResult create(JsonCommand command);
+    StandingInstructionCreateResponse create(StandingInstructionCreateRequest request);
 
-    CommandProcessingResult update(Long id, JsonCommand command);
+    StandingInstructionUpdateResponse update(StandingInstructionUpdateRequest request);
 
-    CommandProcessingResult delete(Long id);
+    StandingInstructionUpdateResponse delete(StandingInstructionDeleteRequest request);
 
 }
