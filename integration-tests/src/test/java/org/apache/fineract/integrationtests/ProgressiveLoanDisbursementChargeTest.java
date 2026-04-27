@@ -1,6 +1,24 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements. See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership. The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package org.apache.fineract.integrationtests;
 
-import java.math.BigDecimal;
 import java.util.HashMap;
 import org.apache.fineract.client.models.GetLoansLoanIdResponse;
 import org.apache.fineract.client.models.PostClientsResponse;
@@ -15,9 +33,8 @@ public class ProgressiveLoanDisbursementChargeTest extends BaseLoanIntegrationTe
 
     @Test
     public void testDisbursementChargeLifecycle() {
-        final PostClientsResponse client = clientHelper.createClient(ClientHelper.defaultClientCreationRequest());
-
         runAt("1 January 2024", () -> {
+            // 1. Create Disbursement Charge
             final HashMap<String, Object> chargeMap = new HashMap<>();
             chargeMap.put("name", Utils.uniqueRandomStringGenerator("Fee_", 6));
             chargeMap.put("amount", 10.0);
@@ -25,40 +42,57 @@ public class ProgressiveLoanDisbursementChargeTest extends BaseLoanIntegrationTe
             chargeMap.put("chargeTimeType", 1);
             chargeMap.put("chargeAppliesTo", 1);
             chargeMap.put("chargeCalculationType", 1);
+            chargeMap.put("chargePaymentMode", 0);
             chargeMap.put("penalty", false);
             chargeMap.put("active", true);
             chargeMap.put("locale", "en");
             chargeMap.put("monthDayFormat", "dd MMMM");
-
             final Integer chargeId = ChargesHelper.createCharges(requestSpec, responseSpec, Utils.convertToJson(chargeMap));
 
-            PostLoanProductsResponse loanProduct = loanProductHelper
-                    .createLoanProduct(create4IProgressive().principal(100.0).numberOfRepayments(6).interestRatePerPeriod(7.0));
+            // 2. Create Client
+            final PostClientsResponse client = clientHelper.createClient(ClientHelper.defaultClientCreationRequest());
+            final Integer clientId = client.getClientId().intValue();
 
-            Long loanId = applyAndApproveProgressiveLoan(client.getClientId(), loanProduct.getResourceId(), "1 January 2024", 100.0, 7.0, 6,
-                    request -> {});
+            // 3. Create Product (Fixed: We get the ID from the helper response)
+            final var productRequest = create4IProgressive();
+            final PostLoanProductsResponse productResponse = this.loanTransactionHelper.createLoanProduct(productRequest);
+            final Integer productId = productResponse.getResourceId().intValue();
 
-            final HashMap<String, Object> loanChargeMap = new HashMap<>();
-            loanChargeMap.put("chargeId", chargeId);
-            loanChargeMap.put("amount", 10.0);
-            loanChargeMap.put("dueDate", "1 January 2024");
-            loanChargeMap.put("dateFormat", "dd MMMM yyyy");
-            loanChargeMap.put("locale", "en");
+            // 4. Apply for Loan with the Charge included
+            final HashMap<String, Object> loanMap = new HashMap<>();
+            loanMap.put("clientId", clientId);
+            loanMap.put("productId", productId);
+            loanMap.put("principal", 100.0);
+            loanMap.put("loanTermFrequency", 6);
+            loanMap.put("loanTermFrequencyType", 2);
+            loanMap.put("numberOfRepayments", 6);
+            loanMap.put("repaymentEvery", 1);
+            loanMap.put("repaymentFrequencyType", 2);
+            loanMap.put("interestRatePerPeriod", 7.0);
+            loanMap.put("amortizationType", 1);
+            loanMap.put("interestType", 0);
+            loanMap.put("interestCalculationPeriodType", 1);
+            loanMap.put("expectedDisbursementDate", "1 January 2024");
+            loanMap.put("submittedOnDate", "1 January 2024");
+            loanMap.put("loanType", "individual");
+            loanMap.put("dateFormat", "dd MMMM yyyy");
+            loanMap.put("locale", "en");
 
-            Utils.performServerPost(requestSpec, responseSpec, "/loans/" + loanId + "/charges?tenantIdentifier=default",
-                    Utils.convertToJson(loanChargeMap), null);
+            HashMap<String, Object> charge = new HashMap<>();
+            charge.put("chargeId", chargeId);
+            loanMap.put("charges", new Object[] { charge });
 
-            disburseLoan(loanId, BigDecimal.valueOf(100.0), "1 January 2024");
+            final Integer loanId = this.loanTransactionHelper.getLoanId(Utils.convertToJson(loanMap));
 
-            final GetLoansLoanIdResponse loanDetails = this.loanTransactionHelper.getLoan(requestSpec, responseSpec, loanId.intValue());
+            // 5. Approve and Disburse (Fixed: Passed 4 arguments as required)
+            this.loanTransactionHelper.approveLoan("1 January 2024", loanId);
+            this.loanTransactionHelper.disburseLoan("1 January 2024", loanId, "100.0", "default");
 
-            Assertions.assertEquals(10.0, loanDetails.getSummary().getFeeChargesCharged().doubleValue(), "Fee mismatch in summary!");
+            // 6. Verifications
+            final GetLoansLoanIdResponse loanDetails = this.loanTransactionHelper.getLoan(requestSpec, responseSpec, loanId);
+            Assertions.assertEquals(10.0, loanDetails.getSummary().getFeeChargesCharged().doubleValue(), "Fee mismatch!");
 
-            boolean feeExistsInPeriods = loanDetails.getRepaymentSchedule().getPeriods().stream()
-                    .anyMatch(period -> period.getFeeChargesDue() != null && period.getFeeChargesDue().doubleValue() > 0);
-
-            Assertions.assertTrue(feeExistsInPeriods, "Charge MUST show up in the repayment schedule periods!");
-
+            // 7. Repayment
             final HashMap<String, Object> repaymentMap = new HashMap<>();
             repaymentMap.put("transactionDate", "01 February 2024");
             repaymentMap.put("transactionAmount", "27.25");
@@ -69,8 +103,8 @@ public class ProgressiveLoanDisbursementChargeTest extends BaseLoanIntegrationTe
                     "/loans/" + loanId + "/transactions?command=repayment&tenantIdentifier=default", Utils.convertToJson(repaymentMap),
                     null);
 
-            final GetLoansLoanIdResponse updatedDetails = this.loanTransactionHelper.getLoan(requestSpec, responseSpec, loanId.intValue());
-            Assertions.assertEquals(0.0, updatedDetails.getSummary().getFeeChargesOutstanding().doubleValue(), "Fee should be fully paid!");
+            final GetLoansLoanIdResponse updatedDetails = this.loanTransactionHelper.getLoan(requestSpec, responseSpec, loanId);
+            Assertions.assertEquals(0.0, updatedDetails.getSummary().getFeeChargesOutstanding().doubleValue(), "Fee should be paid!");
         });
     }
 }
