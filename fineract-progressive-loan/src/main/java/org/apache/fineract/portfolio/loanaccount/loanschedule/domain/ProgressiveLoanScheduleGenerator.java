@@ -144,10 +144,6 @@ public class ProgressiveLoanScheduleGenerator implements LoanScheduleGenerator {
             scheduleParams.incrementPeriodNumber();
         }
 
-        if (chargesDueAtTimeOfDisbursement.compareTo(BigDecimal.ZERO) > 0) {
-            scheduleParams.addTotalRepaymentExpected(Money.of(currency, chargesDueAtTimeOfDisbursement, mc));
-        }
-
         if (loanApplicationTerms.isMultiDisburseLoan()) {
             processDisbursements(loanApplicationTerms, disbursementDataList, scheduleParams, interestScheduleModel, periods,
                     chargesDueAtTimeOfDisbursement, true, mc);
@@ -375,14 +371,23 @@ public class ProgressiveLoanScheduleGenerator implements LoanScheduleGenerator {
         final PrincipalInterest principalInterest = new PrincipalInterest(repaymentPeriod.getPrincipalDue(),
                 repaymentPeriod.getInterestDue(), null);
 
-        final Money fees = cumulativeFeeChargesDueWithin(repaymentPeriod.getFromDate(), repaymentPeriod.getDueDate(), loanCharges, currency,
+        Money fees = cumulativeFeeChargesDueWithin(repaymentPeriod.getFromDate(), repaymentPeriod.getDueDate(), loanCharges, currency,
                 principalInterest, scheduleParams.getPrincipalToBeScheduled(), scheduleParams.getTotalCumulativeInterest(), true,
                 scheduleParams.isFirstPeriod(), mc);
+
+        if (scheduleParams.isFirstPeriod()) {
+            BigDecimal disbursementFees = deriveTotalChargesDueAtTimeOfDisbursement(loanCharges);
+            if (disbursementFees.compareTo(BigDecimal.ZERO) > 0) {
+                fees = fees.plus(disbursementFees);
+            }
+        }
+
         final Money penalties = cumulativePenaltyChargesDueWithin(repaymentPeriod.getFromDate(), repaymentPeriod.getDueDate(), loanCharges,
                 currency, principalInterest, scheduleParams.getPrincipalToBeScheduled(), scheduleParams.getTotalCumulativeInterest(), true,
                 scheduleParams.isFirstPeriod(), mc);
 
         repaymentPeriod.addLoanCharges(fees.getAmount(), penalties.getAmount());
+
         scheduleParams.addTotalFeeChargesCharged(fees);
         scheduleParams.addTotalPenaltyChargesCharged(penalties);
     }
