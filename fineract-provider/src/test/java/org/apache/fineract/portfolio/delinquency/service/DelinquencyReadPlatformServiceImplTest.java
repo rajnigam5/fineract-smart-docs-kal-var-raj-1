@@ -87,8 +87,6 @@ class DelinquencyReadPlatformServiceImplTest {
     @Mock
     private PossibleNextRepaymentCalculationServiceDiscovery possibleNextRepaymentCalculationServiceDiscovery;
     
-    @Mock 
-    private LoanDelinquencyActionRepository loanDelinquencyActionRepository;
 
     @InjectMocks
     private DelinquencyReadPlatformServiceImpl underTest;
