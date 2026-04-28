@@ -25,6 +25,8 @@ import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+
+import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
 import org.apache.fineract.portfolio.delinquency.domain.DelinquencyBucketRepository;
 import org.apache.fineract.portfolio.delinquency.domain.DelinquencyRangeRepository;
 import org.apache.fineract.portfolio.delinquency.domain.LoanDelinquencyAction;
@@ -38,6 +40,7 @@ import org.apache.fineract.portfolio.delinquency.validator.LoanDelinquencyAction
 import org.apache.fineract.portfolio.loanaccount.data.CollectionData;
 import org.apache.fineract.portfolio.loanaccount.data.DelinquencyPausePeriod;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanRepository;
+import org.apache.fineract.portfolio.loanaccount.domain.LoanTransactionRepository;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -73,6 +76,18 @@ class DelinquencyReadPlatformServiceImplTest {
     private LoanInstallmentDelinquencyTagRepository repositoryLoanInstallmentDelinquencyTag;
 
     @Mock
+    private LoanDelinquencyActionRepository loanDelinquencyActionRepository;
+
+    @Mock 
+    private ConfigurationDomainService configurationDomainService;
+
+    @Mock 
+    private LoanTransactionRepository loanTransactionRepository;
+
+    @Mock
+    private PossibleNextRepaymentCalculationServiceDiscovery possibleNextRepaymentCalculationServiceDiscovery;
+    
+    @Mock 
     private LoanDelinquencyActionRepository loanDelinquencyActionRepository;
 
     @InjectMocks
