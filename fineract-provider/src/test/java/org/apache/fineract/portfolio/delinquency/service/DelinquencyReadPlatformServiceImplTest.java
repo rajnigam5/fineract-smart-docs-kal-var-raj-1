@@ -20,12 +20,14 @@ package org.apache.fineract.portfolio.delinquency.service;
 
 import static java.time.Month.JANUARY;
 import static org.apache.fineract.portfolio.delinquency.domain.DelinquencyAction.PAUSE;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
-
 import org.apache.fineract.infrastructure.configuration.domain.ConfigurationDomainService;
 import org.apache.fineract.portfolio.delinquency.domain.DelinquencyBucketRepository;
 import org.apache.fineract.portfolio.delinquency.domain.DelinquencyRangeRepository;
@@ -33,12 +35,14 @@ import org.apache.fineract.portfolio.delinquency.domain.LoanDelinquencyAction;
 import org.apache.fineract.portfolio.delinquency.domain.LoanDelinquencyActionRepository;
 import org.apache.fineract.portfolio.delinquency.domain.LoanDelinquencyTagHistoryRepository;
 import org.apache.fineract.portfolio.delinquency.domain.LoanInstallmentDelinquencyTagRepository;
+import org.apache.fineract.portfolio.delinquency.helper.DelinquencyEffectivePauseHelper;
 import org.apache.fineract.portfolio.delinquency.mapper.DelinquencyBucketMapper;
 import org.apache.fineract.portfolio.delinquency.mapper.DelinquencyRangeMapper;
 import org.apache.fineract.portfolio.delinquency.mapper.LoanDelinquencyTagMapper;
 import org.apache.fineract.portfolio.delinquency.validator.LoanDelinquencyActionData;
 import org.apache.fineract.portfolio.loanaccount.data.CollectionData;
 import org.apache.fineract.portfolio.loanaccount.data.DelinquencyPausePeriod;
+import org.apache.fineract.portfolio.loanaccount.domain.Loan;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanRepository;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanTransactionRepository;
 import org.junit.jupiter.api.Assertions;
@@ -53,7 +57,6 @@ class DelinquencyReadPlatformServiceImplTest {
 
     @Mock
     private DelinquencyRangeRepository repositoryRange;
-
     @Mock
     private DelinquencyBucketRepository repositoryBucket;
     @Mock
@@ -62,31 +65,24 @@ class DelinquencyReadPlatformServiceImplTest {
     private DelinquencyRangeMapper mapperRange;
     @Mock
     private DelinquencyBucketMapper mapperBucket;
-
     @Mock
     private LoanDelinquencyTagMapper mapperLoanDelinquencyTagHistory;
-
     @Mock
     private LoanRepository loanRepository;
-
     @Mock
     private LoanDelinquencyDomainService loanDelinquencyDomainService;
-
     @Mock
     private LoanInstallmentDelinquencyTagRepository repositoryLoanInstallmentDelinquencyTag;
-
     @Mock
     private LoanDelinquencyActionRepository loanDelinquencyActionRepository;
-
-    @Mock 
+    @Mock
     private ConfigurationDomainService configurationDomainService;
-
-    @Mock 
+    @Mock
     private LoanTransactionRepository loanTransactionRepository;
-
     @Mock
     private PossibleNextRepaymentCalculationServiceDiscovery possibleNextRepaymentCalculationServiceDiscovery;
-    
+    @Mock
+    private DelinquencyEffectivePauseHelper delinquencyEffectivePauseHelper;
 
     @InjectMocks
     private DelinquencyReadPlatformServiceImpl underTest;
@@ -168,6 +164,37 @@ class DelinquencyReadPlatformServiceImplTest {
                 pausePeriod(true, "2023-01-12", "2023-01-14"), //
                 pausePeriod(false, "2023-01-15", "2023-01-20") //
         );
+    }
+
+    @Test
+    void givenPendingLoanWithNullProduct_whenCalculateLoanCollectionData_thenNoExceptionAndOverAppliedIsNull() {
+        Loan loan = mock(Loan.class);
+        when(loan.getLoanProduct()).thenReturn(null);
+        when(loan.isSubmittedAndPendingApproval()).thenReturn(true);
+        when(loan.isApproved()).thenReturn(false);
+        when(loan.isCancelled()).thenReturn(false);
+        when(loanRepository.findById(1L)).thenReturn(Optional.of(loan));
+
+        CollectionData result = underTest.calculateLoanCollectionData(1L);
+
+        assertThat(result).isNotNull();
+        assertThat(result.getAvailableDisbursementAmountWithOverApplied()).isNull();
+    }
+
+    @Test
+    void givenActiveLoanWithNullProduct_whenCalculateLoanCollectionData_thenNoExceptionAndOverAppliedIsNull() {
+        Loan loan = mock(Loan.class);
+        when(loan.getLoanProduct()).thenReturn(null);
+        when(loan.isSubmittedAndPendingApproval()).thenReturn(false);
+        when(loan.isApproved()).thenReturn(false);
+        when(loan.isCancelled()).thenReturn(false);
+        when(loanRepository.findById(1L)).thenReturn(Optional.of(loan));
+        when(loanDelinquencyDomainService.getOverdueCollectionData(any(), any())).thenReturn(CollectionData.template());
+
+        CollectionData result = underTest.calculateLoanCollectionData(1L);
+
+        assertThat(result).isNotNull();
+        assertThat(result.getAvailableDisbursementAmountWithOverApplied()).isNull();
     }
 
     @Test
