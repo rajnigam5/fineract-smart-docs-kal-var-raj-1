@@ -618,8 +618,9 @@ public class WorkingCapitalLoanDataValidator {
         if (periodPaymentRate != null) {
             final BigDecimal previousRate = loan.getLoanProductRelatedDetails().getPeriodPaymentRate();
             if (previousRate != null && previousRate.compareTo(periodPaymentRate) == 0) {
-                baseDataValidator.reset().parameter(WorkingCapitalLoanConstants.periodPaymentRateParamName)
-                        .failWithCode("rate.same.as.current");
+
+                throw new PlatformApiDataValidationException("validation.msg.wc.loan.rate.change.same.rate",
+                        "New period payment rate is the same as the current rate", WorkingCapitalLoanConstants.periodPaymentRateParamName);
             }
 
             if (loan.getLoanProduct() != null && loan.getLoanProduct().getMinMaxConstraints() != null) {

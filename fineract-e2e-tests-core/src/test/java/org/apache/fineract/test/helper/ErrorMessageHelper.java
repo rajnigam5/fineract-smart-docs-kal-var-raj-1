@@ -1117,4 +1117,8 @@ public final class ErrorMessageHelper {
     public static String nearBreachIdNotFoundFailure(long nearBreachId) {
         return String.format("Working Capital Near Breach with id %s was not found.", nearBreachId);
     }
+
+    public static String periodPaymentRateOnNonActiveLoanFailure() {
+        return "Period payment rate change is allowed only for active loans";
+    }
 }

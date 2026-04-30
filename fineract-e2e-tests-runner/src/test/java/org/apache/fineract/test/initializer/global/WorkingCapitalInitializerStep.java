@@ -98,7 +98,14 @@ public class WorkingCapitalInitializerStep implements FineractGlobalInitializerS
                         createWorkingCapitalLoanProductIdempotent(workingCapitalRequestFactory
                                 .defaultWorkingCapitalLoanProductBreachNearBreachRequest()
                                 .allowAttributeOverrides(allowAttributeOverridesDisabled)
-                                .name(DefaultWorkingCapitalLoanProduct.WCLP_BREACH_NEAR_BREACH_DISALLOW_ATTRIBUTES_OVERRIDE.getName()))));
+                                .name(DefaultWorkingCapitalLoanProduct.WCLP_BREACH_NEAR_BREACH_DISALLOW_ATTRIBUTES_OVERRIDE.getName()))),
+                () -> TestContext.INSTANCE.set(
+                        TestContextKey.DEFAULT_WORKING_CAPITAL_LOAN_PRODUCT_CREATE_RESPONSE_WCLP_PERIOD_PAYMENT_RATE,
+                        createWorkingCapitalLoanProductIdempotent(
+                                workingCapitalRequestFactory.defaultWorkingCapitalLoanProductAllowAttributesOverrideRequest()
+                                        .minPeriodPaymentRate(new BigDecimal(1)).maxPeriodPaymentRate(new BigDecimal(95))
+                                        .periodPaymentRate(new BigDecimal(10))
+                                        .name(DefaultWorkingCapitalLoanProduct.WCLP_PERIOD_PAYMENT_RATE.getName()))));
         ParallelExecutionHelper.runInParallel(items);
     }
 

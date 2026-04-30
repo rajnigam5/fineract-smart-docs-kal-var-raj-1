@@ -57,6 +57,6 @@ public final class WorkingCapitalLoanRequestBuilders {
     }
 
     public static PutWorkingCapitalLoansLoanIdRateRequest updateRate(BigDecimal newRate) {
-        return new PutWorkingCapitalLoansLoanIdRateRequest().periodPaymentRate(newRate).locale(LOCALE).dateFormat(DATE_FORMAT);
+        return new PutWorkingCapitalLoansLoanIdRateRequest().periodPaymentRate(newRate).locale(LOCALE);
     }
 }
