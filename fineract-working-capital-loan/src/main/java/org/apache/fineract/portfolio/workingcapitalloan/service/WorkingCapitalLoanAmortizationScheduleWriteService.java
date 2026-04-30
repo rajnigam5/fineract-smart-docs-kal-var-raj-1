@@ -35,4 +35,6 @@ public interface WorkingCapitalLoanAmortizationScheduleWriteService {
     void regenerateAmortizationScheduleOnUndoDisbursal(WorkingCapitalLoan loan);
 
     RepaymentAmortizationData applyRepayment(WorkingCapitalLoan loan, LocalDate transactionDate, BigDecimal repaymentAmount);
+
+    void regenerateAmortizationScheduleOnRateChange(WorkingCapitalLoan loan, BigDecimal newRate);
 }

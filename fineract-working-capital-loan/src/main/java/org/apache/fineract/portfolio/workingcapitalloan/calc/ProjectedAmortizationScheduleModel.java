@@ -24,6 +24,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +46,8 @@ import org.apache.fineract.organisation.monetary.domain.Money;
  * <li>{@link #generate} — create initial schedule (at loan creation)</li>
  * <li>{@link #regenerate} — recalculate with new amounts (at approval / disbursement)</li>
  * <li>{@link #applyPayment} — record payments by date; schedule rebuilds after each</li>
+ * <li>{@link #applyRateChange} — apply a mid-lifecycle rate change; adds a {@link RateSegment} and rebuilds the payment
+ * list in-place</li>
  * </ol>
  */
 @Getter
@@ -52,7 +55,7 @@ import org.apache.fineract.organisation.monetary.domain.Money;
 @Slf4j
 public final class ProjectedAmortizationScheduleModel {
 
-    private static final String MODEL_VERSION = "1";
+    private static final String MODEL_VERSION = "2";
 
     private final Money originationFeeAmount;
     private final Money netDisbursementAmount;
@@ -80,6 +83,9 @@ public final class ProjectedAmortizationScheduleModel {
     private final List<AppliedPayment> appliedPayments;
 
     @Getter(AccessLevel.NONE)
+    private final List<RateSegment> rateSegments;
+
+    @Getter(AccessLevel.NONE)
     private List<ProjectedPayment> payments;
 
     private ProjectedAmortizationScheduleModel(final Money originationFeeAmount, final Money netDisbursementAmount,
@@ -98,6 +104,7 @@ public final class ProjectedAmortizationScheduleModel {
         this.mc = mc;
         this.currency = currency;
         this.appliedPayments = new ArrayList<>();
+        this.rateSegments = new ArrayList<>();
         rebuildPayments();
     }
 
@@ -122,11 +129,27 @@ public final class ProjectedAmortizationScheduleModel {
         this.mc = mc;
         this.currency = currency;
         this.appliedPayments = new ArrayList<>();
+        this.rateSegments = new ArrayList<>();
         this.payments = List.of();
     }
 
     public List<ProjectedPayment> payments() {
         return payments;
+    }
+
+    public List<RateSegment> rateSegments() {
+        return rateSegments != null ? List.copyOf(rateSegments) : List.of();
+    }
+
+    public int effectiveTotalTerm() {
+        if (rateSegments == null || rateSegments.isEmpty()) {
+            return loanTerm;
+        }
+        final RateSegment last = rateSegments.getLast();
+        // When startDayIndex > 0, the segment overlaps one day with the base schedule (the split day),
+        // so subtract 1. When startDayIndex == 0, there are no base days — no overlap.
+        final int overlap = last.startDayIndex() > 0 ? 1 : 0;
+        return last.startDayIndex() + last.segmentTerm() - overlap;
     }
 
     public static ProjectedAmortizationScheduleModel generate(final BigDecimal originationFeeAmount, final BigDecimal netDisbursementAmount,
@@ -167,7 +190,7 @@ public final class ProjectedAmortizationScheduleModel {
     public LocalDate normalizePaymentDateForSchedule(final LocalDate paymentDate) {
         Objects.requireNonNull(paymentDate, "paymentDate");
         final LocalDate firstInstallmentDate = expectedDisbursementDate.plusDays(1);
-        final LocalDate lastInstallmentDate = expectedDisbursementDate.plusDays(loanTerm);
+        final LocalDate lastInstallmentDate = expectedDisbursementDate.plusDays(effectiveTotalTerm());
         if (paymentDate.isBefore(firstInstallmentDate) || paymentDate.equals(expectedDisbursementDate)) {
             return firstInstallmentDate;
         }
@@ -197,9 +220,9 @@ public final class ProjectedAmortizationScheduleModel {
         Objects.requireNonNull(amount, "amount");
         final LocalDate scheduleDate = normalizePaymentDateForSchedule(paymentDate);
         final int index = resolvePaymentIndex(scheduleDate);
-        if (index < 0 || index >= loanTerm) {
+        if (index < 0 || index >= effectiveTotalTerm()) {
             throw new IllegalArgumentException("paymentDate " + paymentDate + " is outside the valid range ["
-                    + expectedDisbursementDate.plusDays(1) + " .. " + expectedDisbursementDate.plusDays(loanTerm) + "]");
+                    + expectedDisbursementDate.plusDays(1) + " .. " + expectedDisbursementDate.plusDays(effectiveTotalTerm()) + "]");
         }
         appliedPayments.add(new AppliedPayment(scheduleDate, amount));
         rebuildPayments();
@@ -247,6 +270,99 @@ public final class ProjectedAmortizationScheduleModel {
         this.payments = List.copyOf(adjusted);
     }
 
+    /**
+     * Applies a rate change at the given date. Adds a {@link RateSegment} covering the remaining term from the change
+     * date forward. The model is mutated in-place; the payment list is rebuilt.
+     *
+     * <p>
+     * Any existing segments at or after the split point are removed first (supports undo/overwrite).
+     *
+     * @param newPeriodPaymentRate
+     *            the new period payment rate
+     * @param rateChangeDate
+     *            the date of the rate change (must be within model's date range)
+     */
+    public void applyRateChange(final BigDecimal newPeriodPaymentRate, final LocalDate rateChangeDate) {
+        Objects.requireNonNull(newPeriodPaymentRate, "newPeriodPaymentRate");
+        Objects.requireNonNull(rateChangeDate, "rateChangeDate");
+
+        final int rawSplitDayIndex = (int) ChronoUnit.DAYS.between(expectedDisbursementDate, rateChangeDate);
+        if (rawSplitDayIndex < 0) {
+            throw new IllegalArgumentException("rateChangeDate must not be before expectedDisbursementDate");
+        }
+
+        // When the rate change is past the base schedule's term, clamp the segment start
+        // to loanTerm. The loan is still active (borrower hasn't paid), so the remaining
+        // balance is netDisbursement - paymentsReceived.
+        final int splitDayIndex = Math.min(rawSplitDayIndex, loanTerm);
+
+        // Remove existing segments at or after split (supports overwrite on second rate change)
+        // Guard against null rateSegments from V1 model deserialization
+        if (rateSegments == null) {
+            throw new IllegalStateException("Model not properly initialized; rateSegments is null");
+        }
+        rateSegments.removeIf(s -> s.startDayIndex() >= splitDayIndex);
+
+        // Collect actual payments received before the split
+        BigDecimal paymentsReceived = BigDecimal.ZERO;
+        for (final ProjectedPayment p : payments) {
+            if (p.paymentNo() <= 0 || p.paymentNo() > splitDayIndex) {
+                continue;
+            }
+            if (p.actualPaymentAmount() != null) {
+                paymentsReceived = paymentsReceived.add(p.actualPaymentAmount().getAmount(), mc);
+            }
+        }
+
+        // Compute balance at split: if past term, use remaining principal; otherwise use base amortization
+        final BigDecimal balanceAtSplit;
+        if (rawSplitDayIndex >= loanTerm) {
+            balanceAtSplit = netDisbursementAmount.getAmount().subtract(paymentsReceived, mc);
+        } else if (splitDayIndex > 0) {
+            final BalancesAndAmortizations ba = computeBaseBalancesUpTo(splitDayIndex);
+            balanceAtSplit = ba.balances().get(splitDayIndex - 1);
+        } else {
+            balanceAtSplit = netDisbursementAmount.getAmount();
+        }
+
+        final BigDecimal origNet = netDisbursementAmount.getAmount();
+        final BigDecimal origDiscount = originationFeeAmount.getAmount();
+        final BigDecimal tpv = totalPaymentValue.getAmount();
+
+        final BigDecimal newNetDisb = balanceAtSplit;
+        final BigDecimal newDiscount = origDiscount.add(origNet, mc).subtract(balanceAtSplit, mc).subtract(paymentsReceived, mc);
+        final int scale = currency.getDigitsAfterDecimal();
+        final BigDecimal newDailyPayment = tpv.multiply(newPeriodPaymentRate, mc).divide(BigDecimal.valueOf(npvDayCount), mc)
+                .setScale(scale, RoundingMode.HALF_UP);
+        final BigDecimal fractionalTotalDays = origNet.add(origDiscount, mc).subtract(paymentsReceived, mc).divide(newDailyPayment, mc)
+                .setScale(scale, RoundingMode.HALF_UP);
+        final int newTerm = fractionalTotalDays.intValue();
+
+        // When daily payment exceeds remaining gross (e.g., very short-term loan with high TPV),
+        // the fractional term rounds to 0. Use at least 1 period.
+        final int safeTerm = Math.max(newTerm, 1);
+        if (newNetDisb.signum() <= 0) {
+            throw new IllegalArgumentException("balance at split must be positive for rate change");
+        }
+
+        final BigDecimal newEir = TvmFunctions.rate(safeTerm, newDailyPayment.negate(), newNetDisb, mc);
+
+        rateSegments.add(new RateSegment(splitDayIndex, newDailyPayment, safeTerm, newEir, newNetDisb, newDiscount));
+        rateSegments.sort(Comparator.comparingInt(RateSegment::startDayIndex));
+
+        rebuildPayments();
+    }
+
+    /**
+     * Removes the last rate change segment and rebuilds the schedule.
+     */
+    public void removeLastRateChange() {
+        if (rateSegments != null && !rateSegments.isEmpty()) {
+            rateSegments.removeLast();
+            rebuildPayments();
+        }
+    }
+
     private void rebuildPayments() {
         final Map<LocalDate, BigDecimal> paymentsByDate = aggregatePaymentsByDate();
         final List<BigDecimal> paymentList = buildPaymentList(paymentsByDate);
@@ -262,8 +378,9 @@ public final class ProjectedAmortizationScheduleModel {
     }
 
     private List<BigDecimal> buildPaymentList(final Map<LocalDate, BigDecimal> paymentsByDate) {
-        final List<BigDecimal> result = new ArrayList<>(loanTerm);
-        for (int i = 0; i < loanTerm; i++) {
+        final int totalTerm = effectiveTotalTerm();
+        final List<BigDecimal> result = new ArrayList<>(totalTerm);
+        for (int i = 0; i < totalTerm; i++) {
             final LocalDate paymentDate = expectedDisbursementDate.plusDays(i + 1);
             result.add(paymentsByDate.get(paymentDate));
         }
@@ -284,18 +401,18 @@ public final class ProjectedAmortizationScheduleModel {
         final BigDecimal totalNetAmortization = computeTotalNetAmortization(payments, runningExpected, appliedCount, tailNpv);
 
         final BigDecimal originationFee = originationFeeAmount.getAmount();
-        final BigDecimal safeExpectedPayment = MathUtil.negativeToZero(expectedPaymentAmount.getAmount());
 
-        final List<ProjectedPayment> result = new ArrayList<>(loanTerm + 2 + tailPayments.size());
+        final List<ProjectedPayment> result = new ArrayList<>(effectiveTotalTerm() + 2 + tailPayments.size());
         result.add(createDisbursementPayment(appliedCount));
 
         BigDecimal cumulativeActualAmort = BigDecimal.ZERO;
-        for (int i = 0; i < loanTerm; i++) {
+        for (int i = 0; i < effectiveTotalTerm(); i++) {
             final int periodNo = i + 1;
             final boolean hasAppliedAmount = payments.get(i) != null;
-            final long count = (long) loanTerm + appliedCount - periodNo;
+            final long count = (long) effectiveTotalTerm() + appliedCount - periodNo;
             final long paymentsLeft = paymentsLeft(periodNo, appliedCount);
-            final BigDecimal safeDf = safeDiscountFactor(paymentsLeft);
+            final BigDecimal safeDf = safeDiscountFactor(paymentsLeft, periodNo);
+            final BigDecimal periodExpectedPayment = MathUtil.negativeToZero(expectedPaymentForDay(periodNo));
             final BigDecimal safeRunningExpected = MathUtil.negativeToZero(runningExpected.get(i));
             final BigDecimal npvSource = hasAppliedAmount ? payments.get(i) : safeRunningExpected;
             final BigDecimal npvValue = MathUtil.negativeToZero(npvSource.multiply(safeDf, mc));
@@ -319,7 +436,7 @@ public final class ProjectedAmortizationScheduleModel {
             final BigDecimal deferredBalance = originationFee.subtract(cumulativeActualAmort, mc);
             final BigDecimal balance = ba.balances.get(i);
             result.add(new ProjectedPayment(periodNo, expectedDisbursementDate.plusDays(periodNo), count, paymentsLeft,
-                    money(safeExpectedPayment), money(safeRunningExpected), safeDf, money(npvValue), money(balance),
+                    money(periodExpectedPayment), money(safeRunningExpected), safeDf, money(npvValue), money(balance),
                     money(safeExpectedAmort), money(netAmortization), hasAppliedAmount ? money(payments.get(i)) : null,
                     actualAmortization != null ? money(actualAmortization) : null, money(incomeModification), money(deferredBalance)));
         }
@@ -344,7 +461,7 @@ public final class ProjectedAmortizationScheduleModel {
 
     private ProjectedPayment createDisbursementPayment(final int appliedCount) {
         final Money negDisbursement = netDisbursementAmount.negated(mc);
-        final long count = (long) loanTerm + appliedCount;
+        final long count = (long) effectiveTotalTerm() + appliedCount;
         return new ProjectedPayment(0, expectedDisbursementDate, count, 0L, negDisbursement, null, BigDecimal.ONE, negDisbursement,
                 netDisbursementAmount, null, null, null, null, null, originationFeeAmount);
     }
@@ -354,25 +471,33 @@ public final class ProjectedAmortizationScheduleModel {
      * {@code expectedAmort[i] = balance[i] + expectedPayment - balance[i-1]}
      */
     private BalancesAndAmortizations computeBalancesAndAmortizations() {
-        final BigDecimal onePlusRate = BigDecimal.ONE.add(effectiveInterestRate, mc);
-        final BigDecimal expectedPayment = expectedPaymentAmount.getAmount();
-        final List<BigDecimal> balances = new ArrayList<>(loanTerm);
-        final List<BigDecimal> expectedAmortizations = new ArrayList<>(loanTerm);
+        final int totalTerm = effectiveTotalTerm();
+        final List<BigDecimal> balances = new ArrayList<>(totalTerm);
+        final List<BigDecimal> expectedAmortizations = new ArrayList<>(totalTerm);
         BigDecimal prevBalance = netDisbursementAmount.getAmount();
-        for (int i = 0; i < loanTerm; i++) {
-            final BigDecimal balance = prevBalance.multiply(onePlusRate, mc).subtract(expectedPayment, mc);
+        for (int i = 0; i < totalTerm; i++) {
+            final int dayIndex = i + 1;
+            final RateSegment seg = segmentForDay(dayIndex);
+            // At segment boundary, reset balance to segment's net disbursement
+            if (seg != null && seg.startDayIndex() == dayIndex) {
+                prevBalance = seg.netDisbursementAtSplit();
+            }
+            final BigDecimal eir = seg != null ? seg.effectiveInterestRate() : effectiveInterestRate;
+            final BigDecimal payment = seg != null ? seg.expectedPaymentAmount() : expectedPaymentAmount.getAmount();
+            final BigDecimal onePlusRate = BigDecimal.ONE.add(eir, mc);
+            final BigDecimal balance = prevBalance.multiply(onePlusRate, mc).subtract(payment, mc);
             balances.add(balance);
-            expectedAmortizations.add(balance.add(expectedPayment, mc).subtract(prevBalance, mc));
+            expectedAmortizations.add(balance.add(payment, mc).subtract(prevBalance, mc));
             prevBalance = balance;
         }
         return new BalancesAndAmortizations(balances, expectedAmortizations);
     }
 
     private PaymentAnalysis analyzePayments(final List<BigDecimal> payments, final int appliedCount) {
-        final BigDecimal expectedPayment = expectedPaymentAmount.getAmount();
         BigDecimal shortfall = BigDecimal.ZERO;
         BigDecimal excess = BigDecimal.ZERO;
         for (int i = 0; i < appliedCount; i++) {
+            final BigDecimal expectedPayment = expectedPaymentForDay(i + 1);
             final BigDecimal diff = payments.get(i).subtract(expectedPayment, mc);
             if (diff.signum() > 0) {
                 excess = excess.add(diff, mc);
@@ -386,10 +511,10 @@ public final class ProjectedAmortizationScheduleModel {
     /** Cursor-based: each payment consumes {@code actualPayment/expectedPayment} periods of expected amortization. */
     private List<BigDecimal> computeActualAmortizations(final List<BigDecimal> expectedAmortizations, final List<BigDecimal> payments,
             final int appliedCount) {
-        final BigDecimal expectedPayment = expectedPaymentAmount.getAmount();
         final List<BigDecimal> result = new ArrayList<>(appliedCount);
         BigDecimal cursor = BigDecimal.ZERO;
         for (int i = 0; i < appliedCount; i++) {
+            final BigDecimal expectedPayment = expectedPaymentForDay(i + 1);
             final BigDecimal periodsConsumed = payments.get(i).divide(expectedPayment, mc);
             result.add(consumeExpectedAmortization(expectedAmortizations, cursor, periodsConsumed));
             cursor = cursor.add(periodsConsumed, mc);
@@ -418,14 +543,13 @@ public final class ProjectedAmortizationScheduleModel {
     }
 
     private List<BigDecimal> computeRunningExpectedPayments(final BigDecimal excess) {
-        final BigDecimal expectedPayment = expectedPaymentAmount.getAmount();
-        final List<BigDecimal> running = new ArrayList<>(loanTerm);
-        for (int i = 0; i < loanTerm; i++) {
-            running.add(expectedPayment);
+        final int totalTerm = effectiveTotalTerm();
+        final List<BigDecimal> running = new ArrayList<>(totalTerm);
+        for (int i = 0; i < totalTerm; i++) {
+            running.add(expectedPaymentForDay(i + 1));
         }
-
         BigDecimal remainingExcess = excess;
-        for (int i = loanTerm - 1; i >= 0 && remainingExcess.signum() > 0; i--) {
+        for (int i = totalTerm - 1; i >= 0 && remainingExcess.signum() > 0; i--) {
             final BigDecimal reduction = remainingExcess.min(running.get(i));
             running.set(i, running.get(i).subtract(reduction, mc));
             remainingExcess = remainingExcess.subtract(reduction, mc);
@@ -435,22 +559,21 @@ public final class ProjectedAmortizationScheduleModel {
 
     private BigDecimal buildTailPeriodsAndComputeNpv(final List<ProjectedPayment> tailPayments, final BigDecimal shortfall,
             final int appliedCount) {
-        final BigDecimal expectedPayment = expectedPaymentAmount.getAmount();
+        final int totalTerm = effectiveTotalTerm();
         BigDecimal tailNpv = BigDecimal.ZERO;
         BigDecimal remaining = shortfall;
         int tailIndex = 0;
         while (remaining.signum() > 0) {
-            final int periodNo = loanTerm + tailIndex + 1;
+            final int periodNo = totalTerm + tailIndex + 1;
+            final BigDecimal tailExpectedPayment = expectedPaymentForDay(totalTerm); // use last segment's payment
             final long dl = paymentsLeft(periodNo, appliedCount);
-            final BigDecimal df = safeDiscountFactor(dl);
-            final BigDecimal forecast = remaining.min(expectedPayment);
+            final BigDecimal df = safeDiscountFactor(dl, totalTerm);
+            final BigDecimal forecast = remaining.min(tailExpectedPayment);
             final BigDecimal npv = MathUtil.negativeToZero(forecast.multiply(df, mc));
-
-            final long count = (long) loanTerm + appliedCount - periodNo;
+            final long count = (long) totalTerm + appliedCount - periodNo;
             tailNpv = tailNpv.add(npv, mc);
             tailPayments.add(new ProjectedPayment(periodNo, expectedDisbursementDate.plusDays(periodNo), count, dl, null, money(forecast),
                     df, money(npv), null, null, money(BigDecimal.ZERO), null, null, null, null));
-
             remaining = remaining.subtract(forecast, mc);
             tailIndex++;
         }
@@ -460,22 +583,64 @@ public final class ProjectedAmortizationScheduleModel {
     /** {@code totalNetAmortization = -netDisbursementAmount + sum(npvSource × DF) + tailNpv} */
     private BigDecimal computeTotalNetAmortization(final List<BigDecimal> payments, final List<BigDecimal> runningExpected,
             final int appliedCount, final BigDecimal tailNpv) {
+        final int totalTerm = effectiveTotalTerm();
         BigDecimal total = netDisbursementAmount.getAmount().negate();
-        for (int i = 0; i < loanTerm; i++) {
+        for (int i = 0; i < totalTerm; i++) {
             final BigDecimal npvSource = payments.get(i) != null ? payments.get(i) : runningExpected.get(i);
-            final BigDecimal df = safeDiscountFactor(paymentsLeft(i + 1, appliedCount));
+            final BigDecimal df = safeDiscountFactor(paymentsLeft(i + 1, appliedCount), i + 1);
             total = total.add(npvSource.multiply(df, mc), mc);
         }
         return total.add(tailNpv, mc);
     }
 
-    private BigDecimal safeDiscountFactor(final long paymentsLeft) {
-        final BigDecimal df = TvmFunctions.discountFactor(effectiveInterestRate, paymentsLeft, mc);
+    private BigDecimal safeDiscountFactor(final long paymentsLeft, final int dayIndex) {
+        final BigDecimal eir = eirForDay(dayIndex);
+        final BigDecimal df = TvmFunctions.discountFactor(eir, paymentsLeft, mc);
         return df.signum() <= 0 ? BigDecimal.ONE : df;
     }
 
     private long paymentsLeft(final int periodNumber, final int appliedCount) {
         return Math.max(0L, (long) periodNumber - appliedCount);
+    }
+
+    private RateSegment segmentForDay(final int dayIndex) {
+        if (rateSegments == null || rateSegments.isEmpty()) {
+            return null;
+        }
+        RateSegment active = null;
+        for (final RateSegment seg : rateSegments) {
+            if (seg.startDayIndex() <= dayIndex) {
+                active = seg;
+            } else {
+                break;
+            }
+        }
+        return active;
+    }
+
+    private BigDecimal eirForDay(final int dayIndex) {
+        final RateSegment seg = segmentForDay(dayIndex);
+        return seg != null ? seg.effectiveInterestRate() : effectiveInterestRate;
+    }
+
+    private BigDecimal expectedPaymentForDay(final int dayIndex) {
+        final RateSegment seg = segmentForDay(dayIndex);
+        return seg != null ? seg.expectedPaymentAmount() : expectedPaymentAmount.getAmount();
+    }
+
+    private BalancesAndAmortizations computeBaseBalancesUpTo(final int upToDayIndex) {
+        final BigDecimal onePlusRate = BigDecimal.ONE.add(effectiveInterestRate, mc);
+        final BigDecimal basePayment = expectedPaymentAmount.getAmount();
+        final List<BigDecimal> balances = new ArrayList<>(upToDayIndex);
+        final List<BigDecimal> expectedAmortizations = new ArrayList<>(upToDayIndex);
+        BigDecimal prevBalance = netDisbursementAmount.getAmount();
+        for (int i = 0; i < upToDayIndex; i++) {
+            final BigDecimal balance = prevBalance.multiply(onePlusRate, mc).subtract(basePayment, mc);
+            balances.add(balance);
+            expectedAmortizations.add(balance.add(basePayment, mc).subtract(prevBalance, mc));
+            prevBalance = balance;
+        }
+        return new BalancesAndAmortizations(balances, expectedAmortizations);
     }
 
     private Money money(final BigDecimal amount) {
@@ -489,6 +654,10 @@ public final class ProjectedAmortizationScheduleModel {
     }
 
     public record AppliedPayment(LocalDate date, BigDecimal amount) {
+    }
+
+    public record RateSegment(int startDayIndex, BigDecimal expectedPaymentAmount, int segmentTerm, BigDecimal effectiveInterestRate,
+            BigDecimal netDisbursementAtSplit, BigDecimal discountAtSplit) {
     }
 
     public static String getModelVersion() {

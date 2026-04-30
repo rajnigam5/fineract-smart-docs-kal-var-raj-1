@@ -54,4 +54,12 @@ public final class DefaultProjectedAmortizationScheduleCalculator implements Pro
             @NonNull final BigDecimal paymentAmount) {
         model.applyPayment(paymentDate, paymentAmount);
     }
+
+    @Override
+    @NonNull
+    public ProjectedAmortizationScheduleModel applyRateChange(@NonNull final ProjectedAmortizationScheduleModel model,
+            @NonNull final BigDecimal newPeriodPaymentRate, @NonNull final LocalDate rateChangeDate) {
+        model.applyRateChange(newPeriodPaymentRate, rateChangeDate);
+        return model;
+    }
 }

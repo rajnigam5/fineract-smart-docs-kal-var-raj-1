@@ -19,7 +19,11 @@
 package org.apache.fineract.portfolio.workingcapitalloan.calc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.math.MathContext;
@@ -2259,6 +2263,86 @@ class ProjectedAmortizationScheduleCalculatorTest {
                 31.70);
         checkInst(model, 9, 9, LocalDate.of(2019, 1, 10), 2, 8, 50.00, 40.00, null, 0.85597135, 34.24, 49.04, 1.91, 0.00, null, -1.91,
                 31.70);
+    }
+
+    // ==============================================================================================
+    // applyRateChange tests — rate change mid-lifecycle with date gaps
+    // ==============================================================================================
+
+    @Test
+    void testApplyRateChange_sameDayAsDisburse() {
+        final ProjectedAmortizationScheduleModel model = generateModel();
+        model.applyRateChange(new BigDecimal("0.15"), EXPECTED_DISBURSEMENT_DATE);
+
+        assertFalse(model.rateSegments().isEmpty());
+        assertTrue(model.effectiveTotalTerm() > 0, "effective total term should be positive");
+    }
+
+    @Test
+    void testApplyRateChange_8daysAfterDisburse() {
+        final ProjectedAmortizationScheduleModel model = generateModel();
+        final LocalDate rateChangeDate = EXPECTED_DISBURSEMENT_DATE.plusDays(8);
+        model.applyRateChange(new BigDecimal("0.15"), rateChangeDate);
+
+        assertFalse(model.rateSegments().isEmpty());
+        assertTrue(model.effectiveTotalTerm() > 0, "effective total term should be positive");
+    }
+
+    @Test
+    void testApplyRateChange_twiceWithDateGap() {
+        final ProjectedAmortizationScheduleModel model = generateModel();
+
+        model.applyRateChange(new BigDecimal("0.15"), EXPECTED_DISBURSEMENT_DATE);
+        assertNotNull(model.rateSegments());
+        assertFalse(model.rateSegments().isEmpty());
+
+        final LocalDate secondChangeDate = EXPECTED_DISBURSEMENT_DATE.plusDays(8);
+        model.applyRateChange(new BigDecimal("0.11"), secondChangeDate);
+
+        assertTrue(model.effectiveTotalTerm() > 0, "effective total term should be positive");
+    }
+
+    @Test
+    void testApplyRateChange_twiceWithDateGapAndPayment() {
+        final ProjectedAmortizationScheduleModel model = generateModel();
+
+        model.applyPayment(EXPECTED_DISBURSEMENT_DATE.plusDays(1), new BigDecimal("500"));
+
+        final LocalDate rateChangeDate = EXPECTED_DISBURSEMENT_DATE.plusDays(8);
+        model.applyRateChange(new BigDecimal("0.15"), rateChangeDate);
+
+        assertTrue(model.effectiveTotalTerm() > 0, "effective total term should be positive");
+    }
+
+    @Test
+    void testApplyRateChange_nearEndOfTerm() {
+        final ProjectedAmortizationScheduleModel model = generateModel();
+        final LocalDate rateChangeDate = EXPECTED_DISBURSEMENT_DATE.plusDays(195);
+        model.applyRateChange(new BigDecimal("0.15"), rateChangeDate);
+
+        assertTrue(model.effectiveTotalTerm() > 0, "effective total term should be positive");
+    }
+
+    @Test
+    void testApplyRateChange_pastEndOfTerm() {
+        final ProjectedAmortizationScheduleModel model = generateModel();
+        final int originalTerm = model.loanTerm();
+        final LocalDate rateChangeDate = EXPECTED_DISBURSEMENT_DATE.plusDays(250);
+
+        model.applyRateChange(new BigDecimal("0.15"), rateChangeDate);
+
+        // Past-term rate change should succeed — segment starts clamped at loanTerm
+        assertFalse(model.rateSegments().isEmpty(), "should have a rate segment");
+        assertEquals(originalTerm, model.rateSegments().getFirst().startDayIndex(), "segment should start at base loanTerm when past-term");
+        assertTrue(model.effectiveTotalTerm() > originalTerm, "effective term should extend beyond base term");
+    }
+
+    @Test
+    void testApplyRateChange_beforeDisburseDate() {
+        final ProjectedAmortizationScheduleModel model = generateModel();
+        assertThrows(IllegalArgumentException.class, () -> {
+            model.applyRateChange(new BigDecimal("0.15"), EXPECTED_DISBURSEMENT_DATE.minusDays(1));
+        });
     }
 
     private ProjectedAmortizationScheduleModel generateModel() {

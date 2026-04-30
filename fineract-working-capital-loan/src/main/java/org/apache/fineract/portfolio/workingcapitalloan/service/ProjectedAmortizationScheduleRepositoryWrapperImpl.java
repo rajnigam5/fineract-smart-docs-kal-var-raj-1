@@ -51,16 +51,20 @@ public class ProjectedAmortizationScheduleRepositoryWrapperImpl implements Proje
     @Transactional
     public void writeModel(@NonNull final WorkingCapitalLoan loan, @NonNull final ProjectedAmortizationScheduleModel model) {
         final String jsonModel = parserService.toJson(model);
-        final ProjectedAmortizationLoanModel entity = repository.findByLoanId(loan.getId()).orElseGet(() -> {
-            final ProjectedAmortizationLoanModel newEntity = new ProjectedAmortizationLoanModel();
-            newEntity.setLoan(loan);
-            return newEntity;
-        });
+        final ProjectedAmortizationLoanModel entity = findOrCreateEntity(loan);
         entity.setBusinessDate(ThreadLocalContextUtil.getBusinessDate());
         entity.setLastModifiedDate(DateUtils.getAuditOffsetDateTime());
         entity.setJsonModel(jsonModel);
         entity.setJsonModelVersion(ProjectedAmortizationScheduleModel.getModelVersion());
         repository.save(entity);
+    }
+
+    private ProjectedAmortizationLoanModel findOrCreateEntity(final WorkingCapitalLoan loan) {
+        return repository.findByLoanId(loan.getId()).orElseGet(() -> {
+            final ProjectedAmortizationLoanModel newEntity = new ProjectedAmortizationLoanModel();
+            newEntity.setLoan(loan);
+            return newEntity;
+        });
     }
 
 }

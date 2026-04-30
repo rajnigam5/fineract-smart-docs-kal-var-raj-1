@@ -119,8 +119,14 @@ public final class TvmFunctions {
     }
 
     /**
-     * Linear approximation for the initial Newton-Raphson guess: {@code r ≈ 2·(pmt·n + pv) / (pv·n)}. Falls back to
-     * {@value #DEFAULT_GUESS} if the estimate is non-positive.
+     * Linear approximation for the initial Newton-Raphson guess: {@code r ≈ 2·(pmt·n + pv) / (pv·n)}.
+     *
+     * <p>
+     * When total payments exceed the present value (typical for loans with origination fees), the formula yields a
+     * negative estimate. Its <em>absolute</em> value is still a good approximation of the periodic rate — it equals
+     * {@code 2·interest / (pv·n)} — so we return {@code |estimate|} instead of a fixed default. This avoids
+     * catastrophic divergence in Newton-Raphson when {@code nper} is large (e.g., daily-payment loans with thousands of
+     * periods), where the old default of 0.01 caused {@code (1+0.01)^nper} to explode.
      */
     private static BigDecimal estimateInitialGuess(final int nper, final BigDecimal pmt, final BigDecimal pv, final MathContext mc) {
         final BigDecimal n = BigDecimal.valueOf(nper);
@@ -129,7 +135,10 @@ public final class TvmFunctions {
             return DEFAULT_GUESS;
         }
         final BigDecimal estimate = pmt.multiply(n, mc).add(pv, mc).multiply(TWO, mc).divide(pvTimesN, mc);
-        return estimate.signum() > 0 ? estimate : DEFAULT_GUESS;
+        if (estimate.signum() == 0) {
+            return DEFAULT_GUESS;
+        }
+        return estimate.abs();
     }
 
     /**
