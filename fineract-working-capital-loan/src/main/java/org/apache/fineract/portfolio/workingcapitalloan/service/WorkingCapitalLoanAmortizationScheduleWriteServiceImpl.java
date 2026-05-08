@@ -21,10 +21,13 @@ package org.apache.fineract.portfolio.workingcapitalloan.service;
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.Validate;
-import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
+import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
+import org.apache.fineract.organisation.monetary.data.CurrencyData;
 import org.apache.fineract.organisation.monetary.domain.MoneyHelper;
+import org.apache.fineract.portfolio.workingcapitalloan.calc.ProjectedAmortizationScheduleCalculator;
 import org.apache.fineract.portfolio.workingcapitalloan.calc.ProjectedAmortizationScheduleModel;
 import org.apache.fineract.portfolio.workingcapitalloan.calc.ProjectedPayment;
 import org.apache.fineract.portfolio.workingcapitalloan.data.ProjectedAmortizationScheduleGenerateRequest;
@@ -45,10 +48,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional
 public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements WorkingCapitalLoanAmortizationScheduleWriteService {
 
-    private static final MonetaryCurrency DEFAULT_CURRENCY = new MonetaryCurrency("USD", 2, null);
-
     private final WorkingCapitalLoanRepository loanRepository;
     private final ProjectedAmortizationScheduleRepositoryWrapper scheduleRepositoryWrapper;
+    private final ProjectedAmortizationScheduleCalculator calculator;
+    private final ProjectedAmortizationScheduleModelParserService parserService;
 
     @Override
     public void generateAndSaveAmortizationSchedule(final Long loanId, final ProjectedAmortizationScheduleGenerateRequest request) {
@@ -57,13 +60,13 @@ public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements W
         final MathContext mc = MoneyHelper.getMathContext();
 
         final ProjectedAmortizationScheduleModel model = ProjectedAmortizationScheduleModel.generate(//
-                request.getOriginationFeeAmount(), //
+                request.getDiscountFeeAmount(), //
                 request.getNetDisbursementAmount(), //
                 request.getTotalPaymentValue(), //
                 request.getPeriodPaymentRate(), //
                 request.getNpvDayCount(), //
                 request.getExpectedDisbursementDate(), //
-                mc, DEFAULT_CURRENCY);
+                mc, resolveCurrency(loan));
 
         scheduleRepositoryWrapper.writeModel(loan, model);
     }
@@ -169,7 +172,7 @@ public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements W
     private BigDecimal sumRunningNpv(final ProjectedAmortizationScheduleModel model) {
         final MathContext mc = MoneyHelper.getMathContext();
         BigDecimal result = BigDecimal.ZERO;
-        for (ProjectedPayment payment : model.payments()) {
+        for (ProjectedPayment payment : model.projectedPayments()) {
             if (payment.paymentNo() > 0 && payment.npvValue() != null && payment.npvValue().getAmount() != null) {
                 result = result.add(payment.npvValue().getAmount(), mc);
             }
@@ -177,13 +180,50 @@ public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements W
         return result;
     }
 
-    private MonetaryCurrency resolveCurrency(final WorkingCapitalLoan loan) {
+    @Override
+    public void regenerateAmortizationScheduleOnRateChange(final WorkingCapitalLoan loan, final BigDecimal newRate) {
+        Validate.notNull(loan, "loan must not be null");
+        Validate.notNull(newRate, "newRate must not be null");
+
+        final MathContext mc = MoneyHelper.getMathContext();
+        final CurrencyData currency = resolveCurrency(loan);
+        final ProjectedAmortizationScheduleModel model = scheduleRepositoryWrapper.readModel(loan.getId(), mc, currency)
+                .orElseThrow(() -> new IllegalStateException("Projected amortization schedule is not found for loan " + loan.getId()));
+
+        final LocalDate businessDate = ThreadLocalContextUtil.getBusinessDate();
+        final LocalDate loanDisbursementDate = resolveLoanDisbursementDate(loan);
+        final int splitDayIndex = (int) ChronoUnit.DAYS.between(loanDisbursementDate, businessDate);
+        final LocalDate modelRateChangeDate = model.expectedDisbursementDate().plusDays(splitDayIndex);
+
+        // Clear previous segments — the service auto-reverses previous rate changes,
+        // so each rate change starts fresh from the base schedule.
+        model.removeLastRateChange();
+
+        calculator.applyRateChange(model, newRate, modelRateChangeDate);
+
+        scheduleRepositoryWrapper.writeModel(loan, model);
+    }
+
+    private LocalDate resolveLoanDisbursementDate(final WorkingCapitalLoan loan) {
+        if (loan.getDisbursementDetails() != null && !loan.getDisbursementDetails().isEmpty()) {
+            final WorkingCapitalLoanDisbursementDetails detail = loan.getDisbursementDetails().getFirst();
+            if (detail.getActualDisbursementDate() != null) {
+                return detail.getActualDisbursementDate();
+            }
+            if (detail.getExpectedDisbursementDate() != null) {
+                return detail.getExpectedDisbursementDate();
+            }
+        }
+        throw new IllegalStateException("Cannot determine disbursement date for loan " + loan.getId());
+    }
+
+    private CurrencyData resolveCurrency(final WorkingCapitalLoan loan) {
         if (loan.getLoanProductRelatedDetails() != null && loan.getLoanProductRelatedDetails().getCurrency() != null) {
-            return loan.getLoanProductRelatedDetails().getCurrency();
+            return loan.getLoanProductRelatedDetails().getCurrency().toData();
         }
         if (loan.getLoanProduct() != null && loan.getLoanProduct().getCurrency() != null) {
-            return loan.getLoanProduct().getCurrency();
+            return loan.getLoanProduct().getCurrency().toData();
         }
-        return DEFAULT_CURRENCY;
+        throw new IllegalStateException("No currency found for loan " + loan.getId());
     }
 }

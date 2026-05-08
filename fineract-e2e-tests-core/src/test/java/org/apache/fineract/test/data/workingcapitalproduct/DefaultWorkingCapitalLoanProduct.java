@@ -29,7 +29,8 @@ public enum DefaultWorkingCapitalLoanProduct implements WorkingCapitalLoanProduc
     WCLP_BREACH, //
     WCLP_BREACH_NEAR_BREACH, //
     WCLP_BREACH_DISALLOW_ATTRIBUTES_OVERRIDE, //
-    WCLP_BREACH_NEAR_BREACH_DISALLOW_ATTRIBUTES_OVERRIDE; //
+    WCLP_BREACH_NEAR_BREACH_DISALLOW_ATTRIBUTES_OVERRIDE, //
+    WCLP_PERIOD_PAYMENT_RATE; //
 
     @Override
     public String getName() {
