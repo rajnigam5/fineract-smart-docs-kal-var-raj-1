@@ -21,7 +21,7 @@ package org.apache.fineract.portfolio.workingcapitalloan.calc;
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.time.LocalDate;
-import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
+import org.apache.fineract.organisation.monetary.data.CurrencyData;
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Component;
 
@@ -34,12 +34,12 @@ public final class DefaultProjectedAmortizationScheduleCalculator implements Pro
 
     @Override
     @NonNull
-    public ProjectedAmortizationScheduleModel generateModel(@NonNull final BigDecimal originationFeeAmount,
+    public ProjectedAmortizationScheduleModel generateModel(@NonNull final BigDecimal discountFeeAmount,
             @NonNull final BigDecimal netDisbursementAmount, @NonNull final BigDecimal totalPaymentValue,
             @NonNull final BigDecimal periodPaymentRate, final int npvDayCount, @NonNull final LocalDate expectedDisbursementDate,
-            @NonNull final MathContext mc, @NonNull final MonetaryCurrency currency) {
-        return ProjectedAmortizationScheduleModel.generate(originationFeeAmount, netDisbursementAmount, totalPaymentValue,
-                periodPaymentRate, npvDayCount, expectedDisbursementDate, mc, currency);
+            @NonNull final MathContext mc, @NonNull final CurrencyData currency) {
+        return ProjectedAmortizationScheduleModel.generate(discountFeeAmount, netDisbursementAmount, totalPaymentValue, periodPaymentRate,
+                npvDayCount, expectedDisbursementDate, mc, currency);
     }
 
     @Override

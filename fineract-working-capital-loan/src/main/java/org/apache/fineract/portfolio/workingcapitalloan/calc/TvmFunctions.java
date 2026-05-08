@@ -31,9 +31,11 @@ import java.math.MathContext;
  */
 public final class TvmFunctions {
 
-    private static final int MAX_ITERATIONS = 100;
-    private static final BigDecimal TOLERANCE = new BigDecimal("1E-10");
+    private static final int MAX_ITERATIONS = 500;
+    private static final BigDecimal TOLERANCE = new BigDecimal("1E-12");
     private static final BigDecimal DEFAULT_GUESS = new BigDecimal("0.01");
+    private static final BigDecimal MIN_GUESS = new BigDecimal("1E-9");
+    private static final BigDecimal MAX_GUESS = new BigDecimal("0.1");
     private static final BigDecimal TWO = BigDecimal.valueOf(2);
 
     private TvmFunctions() {}
@@ -71,7 +73,8 @@ public final class TvmFunctions {
      *
      * @see #rate(int, BigDecimal, BigDecimal, MathContext)
      */
-    public static BigDecimal rate(final int nper, final BigDecimal pmt, final BigDecimal pv, final BigDecimal guess, final MathContext mc) {
+    private static BigDecimal rate(final int nper, final BigDecimal pmt, final BigDecimal pv, final BigDecimal guess,
+            final MathContext mc) {
         if (nper <= 0) {
             throw new IllegalArgumentException("nper must be positive, got: " + nper);
         }
@@ -138,7 +141,7 @@ public final class TvmFunctions {
         if (estimate.signum() == 0) {
             return DEFAULT_GUESS;
         }
-        return estimate.abs();
+        return estimate.abs().max(MIN_GUESS);
     }
 
     /**

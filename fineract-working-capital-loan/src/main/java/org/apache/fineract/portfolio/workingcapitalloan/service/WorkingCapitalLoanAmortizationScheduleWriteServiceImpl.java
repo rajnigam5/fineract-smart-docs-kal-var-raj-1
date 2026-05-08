@@ -25,7 +25,7 @@ import java.time.temporal.ChronoUnit;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.Validate;
 import org.apache.fineract.infrastructure.core.service.ThreadLocalContextUtil;
-import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
+import org.apache.fineract.organisation.monetary.data.CurrencyData;
 import org.apache.fineract.organisation.monetary.domain.MoneyHelper;
 import org.apache.fineract.portfolio.workingcapitalloan.calc.ProjectedAmortizationScheduleCalculator;
 import org.apache.fineract.portfolio.workingcapitalloan.calc.ProjectedAmortizationScheduleModel;
@@ -48,8 +48,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional
 public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements WorkingCapitalLoanAmortizationScheduleWriteService {
 
-    private static final MonetaryCurrency DEFAULT_CURRENCY = new MonetaryCurrency("USD", 2, null);
-
     private final WorkingCapitalLoanRepository loanRepository;
     private final ProjectedAmortizationScheduleRepositoryWrapper scheduleRepositoryWrapper;
     private final ProjectedAmortizationScheduleCalculator calculator;
@@ -62,13 +60,13 @@ public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements W
         final MathContext mc = MoneyHelper.getMathContext();
 
         final ProjectedAmortizationScheduleModel model = ProjectedAmortizationScheduleModel.generate(//
-                request.getOriginationFeeAmount(), //
+                request.getDiscountFeeAmount(), //
                 request.getNetDisbursementAmount(), //
                 request.getTotalPaymentValue(), //
                 request.getPeriodPaymentRate(), //
                 request.getNpvDayCount(), //
                 request.getExpectedDisbursementDate(), //
-                mc, DEFAULT_CURRENCY);
+                mc, resolveCurrency(loan));
 
         scheduleRepositoryWrapper.writeModel(loan, model);
     }
@@ -174,7 +172,7 @@ public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements W
     private BigDecimal sumRunningNpv(final ProjectedAmortizationScheduleModel model) {
         final MathContext mc = MoneyHelper.getMathContext();
         BigDecimal result = BigDecimal.ZERO;
-        for (ProjectedPayment payment : model.payments()) {
+        for (ProjectedPayment payment : model.projectedPayments()) {
             if (payment.paymentNo() > 0 && payment.npvValue() != null && payment.npvValue().getAmount() != null) {
                 result = result.add(payment.npvValue().getAmount(), mc);
             }
@@ -188,7 +186,7 @@ public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements W
         Validate.notNull(newRate, "newRate must not be null");
 
         final MathContext mc = MoneyHelper.getMathContext();
-        final MonetaryCurrency currency = resolveCurrency(loan);
+        final CurrencyData currency = resolveCurrency(loan);
         final ProjectedAmortizationScheduleModel model = scheduleRepositoryWrapper.readModel(loan.getId(), mc, currency)
                 .orElseThrow(() -> new IllegalStateException("Projected amortization schedule is not found for loan " + loan.getId()));
 
@@ -219,13 +217,13 @@ public class WorkingCapitalLoanAmortizationScheduleWriteServiceImpl implements W
         throw new IllegalStateException("Cannot determine disbursement date for loan " + loan.getId());
     }
 
-    private MonetaryCurrency resolveCurrency(final WorkingCapitalLoan loan) {
+    private CurrencyData resolveCurrency(final WorkingCapitalLoan loan) {
         if (loan.getLoanProductRelatedDetails() != null && loan.getLoanProductRelatedDetails().getCurrency() != null) {
-            return loan.getLoanProductRelatedDetails().getCurrency();
+            return loan.getLoanProductRelatedDetails().getCurrency().toData();
         }
         if (loan.getLoanProduct() != null && loan.getLoanProduct().getCurrency() != null) {
-            return loan.getLoanProduct().getCurrency();
+            return loan.getLoanProduct().getCurrency().toData();
         }
-        return DEFAULT_CURRENCY;
+        throw new IllegalStateException("No currency found for loan " + loan.getId());
     }
 }

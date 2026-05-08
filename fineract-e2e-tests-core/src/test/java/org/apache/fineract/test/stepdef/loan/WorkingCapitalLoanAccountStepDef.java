@@ -75,7 +75,6 @@ import org.apache.fineract.client.models.PostWorkingCapitalLoansRequest;
 import org.apache.fineract.client.models.PostWorkingCapitalLoansResponse;
 import org.apache.fineract.client.models.ProjectedAmortizationScheduleData;
 import org.apache.fineract.client.models.ProjectedAmortizationSchedulePaymentData;
-import org.apache.fineract.client.models.PutWorkingCapitalLoansLoanIdDiscountRequest;
 import org.apache.fineract.client.models.PutWorkingCapitalLoansLoanIdRateRequest;
 import org.apache.fineract.client.models.PutWorkingCapitalLoansLoanIdRequest;
 import org.apache.fineract.client.models.PutWorkingCapitalLoansLoanIdResponse;
@@ -2201,15 +2200,11 @@ public class WorkingCapitalLoanAccountStepDef extends AbstractStepDef {
         return switch (headerName) {
             case "paymentNo" -> period.getPaymentNo() == null ? null : period.getPaymentNo().toString();
             case "paymentDate" -> period.getPaymentDate() == null ? null : FORMATTER.format(period.getPaymentDate());
-            case "count" -> period.getCount() == null ? null : period.getCount().toString();
-            case "paymentsLeft" -> period.getPaymentsLeft() == null ? null : period.getPaymentsLeft().toString();
             case "expectedPaymentAmount" -> asText(period.getExpectedPaymentAmount());
-            case "forecastPaymentAmount" -> asText(period.getForecastPaymentAmount());
             case "discountFactor" -> asText(period.getDiscountFactor());
             case "npvValue" -> asText(period.getNpvValue());
             case "balance" -> asText(period.getBalance());
             case "expectedAmortizationAmount" -> asText(period.getExpectedAmortizationAmount());
-            case "netAmortizationAmount" -> asText(period.getNetAmortizationAmount());
             case "actualPaymentAmount" -> asText(period.getActualPaymentAmount());
             case "actualAmortizationAmount" -> asText(period.getActualAmortizationAmount());
             case "incomeModification" -> asText(period.getIncomeModification());
