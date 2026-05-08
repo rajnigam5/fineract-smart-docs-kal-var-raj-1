@@ -650,10 +650,16 @@ public class AdvancedPaymentScheduleTransactionProcessor extends AbstractLoanRep
                     final Money interestAfterRefund = interestRefundService.totalInterestByTransactions(this, loan.getId(), targetDate,
                             modifiedTransactions, unmodifiedTransactionIds, ctx.getActiveLoanTermVariations());
                     final Money newAmount = interestBeforeRefund.minus(progCtx.getSumOfInterestRefundAmount()).minus(interestAfterRefund);
-                    loanTransaction.updateAmount(newAmount.getAmount());
+                    loanTransaction.updateAmount(MathUtil.negativeToZero(newAmount).getAmount());
                 }
                 progCtx.setSumOfInterestRefundAmount(progCtx.getSumOfInterestRefundAmount().add(loanTransaction.getAmount()));
             }
+        }
+        // A zero-amount interest refund has no effect on balances; processing it would incorrectly
+        // zero the overpaymentHolder via handleOverpayment, causing subsequent CBR transactions
+        // to see an empty holder and create phantom outstanding on additional installments.
+        if (!loanTransaction.getAmount(ctx.getCurrency()).isGreaterThanZero()) {
+            return;
         }
         handleRepayment(loanTransaction, ctx);
     }
@@ -952,11 +958,14 @@ public class AdvancedPaymentScheduleTransactionProcessor extends AbstractLoanRep
                     } else {
                         // transaction is after maturity date, create an additional installment
                         Loan loan = loanTransaction.getLoan();
+                        // CBR is a credit to the customer (not a new obligation), so principal equals
+                        // only the repaidAmount funded from overpayment — never the full CBR amount.
+                        // Using transactionAmount here would leave principalOutstanding = transactionAmount
+                        // as a phantom balance because creditedPrincipal is not part of that formula.
                         LoanRepaymentScheduleInstallment installment = new LoanRepaymentScheduleInstallment(loan, (installments.size() + 1),
-                                pastDueDate, transactionDate, transactionAmount.getAmount(), zeroMoney.getAmount(), zeroMoney.getAmount(),
+                                pastDueDate, transactionDate, repaidAmount.getAmount(), zeroMoney.getAmount(), zeroMoney.getAmount(),
                                 zeroMoney.getAmount(), false, null);
                         installment.markAsAdditional();
-                        installment.addToCreditedPrincipal(transactionAmount.getAmount());
                         loan.addLoanRepaymentScheduleInstallment(installment);
 
                         if (repaidAmount.isGreaterThanZero()) {

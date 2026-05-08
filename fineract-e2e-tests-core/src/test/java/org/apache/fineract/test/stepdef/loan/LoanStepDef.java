@@ -2169,7 +2169,8 @@ public class LoanStepDef extends AbstractStepDef {
                 () -> fineractClient.loans().retrieveLoan(loanId, Map.of("staffInSelectedOfficeOnly", "false")));
         testContext().set(TestContextKey.LOAN_RESPONSE, loanDetailsResponse);
 
-        Double totalOverpaidActual = loanDetailsResponse.getTotalOverpaid().doubleValue();
+        Double totalOverpaidActual = (loanDetailsResponse.getTotalOverpaid() != null) ? loanDetailsResponse.getTotalOverpaid().doubleValue()
+                : 0.0;
         Double totalOutstandingActual = loanDetailsResponse.getSummary().getTotalOutstanding().doubleValue();
         double totalOutstandingExpected = 0.0;
         assertThat(totalOutstandingActual)
