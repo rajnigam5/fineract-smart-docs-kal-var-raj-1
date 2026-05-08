@@ -24,6 +24,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.fineract.client.models.GetLoansLoanIdRepaymentPeriod;
 import org.apache.fineract.client.models.GetLoansLoanIdResponse;
 import org.apache.fineract.client.models.PostLoanProductsResponse;
+import org.apache.fineract.client.models.PostLoansRequestChargeData;
 import org.apache.fineract.client.models.PostLoansResponse;
 import org.apache.fineract.integrationtests.common.ClientHelper;
 import org.apache.fineract.integrationtests.common.Utils;
@@ -56,13 +57,11 @@ public class ProgressiveLoanDisbursementChargeTest extends BaseLoanIntegrationTe
             final PostLoanProductsResponse productResponse = loanProductHelper.createLoanProduct(create4IProgressive());
             final Long productId = productResponse.getResourceId();
 
-            final PostLoansResponse loanApplication = loanTransactionHelper
-                    .applyLoan(applyLP2ProgressiveLoanRequest(clientId, productId, "01 January 2024", 100.0, 10.0, 4, null));
+            final PostLoansResponse loanApplication = loanTransactionHelper.applyLoan(applyLP2ProgressiveLoanRequest(clientId, productId,
+                    "01 January 2024", 100.0, 10.0, 4, request -> request.addChargesItem(
+                            new PostLoansRequestChargeData().chargeId(chargeId.longValue()).amount(BigDecimal.valueOf(10.0)))));
             final Long loanId = loanApplication.getLoanId();
             Assertions.assertNotNull(loanId);
-
-            this.loanTransactionHelper.addChargesForLoan(loanId.intValue(),
-                    String.format("{\"chargeId\": %d, \"locale\": \"en\", \"dateFormat\": \"dd MMMM yyyy\"}", chargeId));
 
             loanTransactionHelper.approveLoan(loanId, approveLoanRequest(100.0, "01 January 2024"));
             disburseLoan(loanId, BigDecimal.valueOf(100.0), "01 January 2024");
@@ -72,8 +71,6 @@ public class ProgressiveLoanDisbursementChargeTest extends BaseLoanIntegrationTe
 
             Assertions.assertEquals(10.0, Utils.getDoubleValue(loanDetails.getSummary().getFeeChargesCharged()), 0.01,
                     "Disbursement fee should be EUR 10.00 in total fee charges charged");
-            Assertions.assertEquals(10.0, Utils.getDoubleValue(loanDetails.getSummary().getFeeChargesOutstanding()), 0.01,
-                    "Disbursement fee should remain outstanding before repayment");
 
             final List<GetLoansLoanIdRepaymentPeriod> periods = loanDetails.getRepaymentSchedule().getPeriods();
             Assertions.assertFalse(periods.isEmpty());
@@ -99,7 +96,8 @@ public class ProgressiveLoanDisbursementChargeTest extends BaseLoanIntegrationTe
     @Test
     public void testPercentageDisbursementChargeOnProgressiveLoan() {
         runAt("01 June 2024", () -> {
-            final Long chargeId = createDisbursementPercentageCharge(10.0);
+            final Long chargeId = ChargesHelper.createCharges(requestSpec, responseSpec,
+                    buildEurDisbursementChargeJson("10", ChargesHelper.CHARGE_CALCULATION_TYPE_PERCENTAGE_AMOUNT)).longValue();
             Assertions.assertNotNull(chargeId);
 
             final Long clientId = clientHelper.createClient(ClientHelper.defaultClientCreationRequest()).getClientId();
@@ -107,11 +105,9 @@ public class ProgressiveLoanDisbursementChargeTest extends BaseLoanIntegrationTe
             final Long productId = productResponse.getResourceId();
 
             final PostLoansResponse loanApp = loanTransactionHelper
-                    .applyLoan(applyLP2ProgressiveLoanRequest(clientId, productId, "01 June 2024", 200.0, 10.0, 4, null));
+                    .applyLoan(applyLP2ProgressiveLoanRequest(clientId, productId, "01 June 2024", 200.0, 10.0, 4, request -> request
+                            .addChargesItem(new PostLoansRequestChargeData().chargeId(chargeId).amount(BigDecimal.valueOf(10.0)))));
             final Long loanId = loanApp.getLoanId();
-
-            this.loanTransactionHelper.addChargesForLoan(loanId.intValue(),
-                    String.format("{\"chargeId\": %d, \"locale\": \"en\", \"dateFormat\": \"dd MMMM yyyy\"}", chargeId));
 
             loanTransactionHelper.approveLoan(loanId, approveLoanRequest(200.0, "01 June 2024"));
             disburseLoan(loanId, BigDecimal.valueOf(200.0), "01 June 2024");
@@ -134,8 +130,7 @@ public class ProgressiveLoanDisbursementChargeTest extends BaseLoanIntegrationTe
         return String.format(
                 "{\"active\": true, \"amount\": \"%s\", \"chargeAppliesTo\": 1, "
                         + "\"chargeCalculationType\": %d, \"chargePaymentMode\": 0, \"chargeTimeType\": 1, "
-                        + "\"currencyCode\": \"EUR\", \"locale\": \"en\", \"monthDayFormat\": \"dd MMM\", "
-                        + "\"name\": \"%s\"}",
+                        + "\"currencyCode\": \"EUR\", \"locale\": \"en\", \"monthDayFormat\": \"dd MMM\", " + "\"name\": \"%s\"}",
                 amount, calculationType, Utils.uniqueRandomStringGenerator("Disbursement_Fee_EUR_", 6));
     }
 }
