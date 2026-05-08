@@ -18,22 +18,35 @@
  */
 package org.apache.fineract.investor.service;
 
+import io.github.resilience4j.retry.annotation.Retry;
 import lombok.RequiredArgsConstructor;
-import org.apache.fineract.commands.annotation.CommandType;
-import org.apache.fineract.commands.handler.NewCommandSourceHandler;
-import org.apache.fineract.infrastructure.core.api.JsonCommand;
-import org.apache.fineract.infrastructure.core.data.CommandProcessingResult;
-import org.springframework.stereotype.Service;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.fineract.command.core.Command;
+import org.apache.fineract.command.core.CommandHandler;
+import org.apache.fineract.investor.data.ExternalAssetOwnerTransferResponse;
+import org.apache.fineract.investor.data.request.ExternalAssetOwnerCancelRequest;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
+@Slf4j
+@Component
 @RequiredArgsConstructor
-@Service
-@CommandType(entity = "LOAN", action = "CANCEL")
-public class CancelTransactionFromExternalAssetOwnerHandler implements NewCommandSourceHandler {
+public class CancelTransactionFromExternalAssetOwnerHandler
+        implements CommandHandler<ExternalAssetOwnerCancelRequest, ExternalAssetOwnerTransferResponse> {
 
     private final ExternalAssetOwnersWriteService externalAssetOwnersWriteService;
+    private final InvestorCommandValidationService validationService;
+
+    @Retry(name = "commandExternalAssetOwnerCancel", fallbackMethod = "fallback")
+    @Override
+    @Transactional
+    public ExternalAssetOwnerTransferResponse handle(Command<ExternalAssetOwnerCancelRequest> command) {
+        validationService.validate(command.getPayload());
+        return externalAssetOwnersWriteService.cancelTransfer(command.getPayload());
+    }
 
     @Override
-    public CommandProcessingResult processCommand(JsonCommand command) {
-        return externalAssetOwnersWriteService.cancelTransactionById(command);
+    public ExternalAssetOwnerTransferResponse fallback(Command<ExternalAssetOwnerCancelRequest> command, Throwable t) {
+        return CommandHandler.super.fallback(command, t);
     }
 }
