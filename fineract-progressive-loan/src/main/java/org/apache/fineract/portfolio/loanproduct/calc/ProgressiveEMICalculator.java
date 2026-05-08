@@ -392,8 +392,14 @@ public final class ProgressiveEMICalculator implements EMICalculator {
             calculateUnrecognizedInterestTillDateOnScheduleModelCopyAndDefer(scheduleModel,
                     latestNotLastOpenRepaymentPeriodBeforeDate.get(), transactionDate);
         }
+        // Amend payment amount if outstanding is lower
+        Money amendedInterestAmount = null;
+        if (scheduleModel.getTotalPaidInterest().plus(interestAmount).isGreaterThan(scheduleModel.getTotalDueInterest())) {
+            amendedInterestAmount = scheduleModel.getTotalDueInterest().minus(scheduleModel.getTotalPaidInterest());
+        }
+        Money finalInterestAmount = amendedInterestAmount != null ? amendedInterestAmount : interestAmount;
 
-        repaymentPeriod.ifPresent(rp -> rp.addPaidInterestAmount(interestAmount));
+        repaymentPeriod.ifPresent(rp -> rp.addPaidInterestAmount(finalInterestAmount));
         calculateOutstandingBalance(scheduleModel);
         calculateLastUnpaidRepaymentPeriodEMI(scheduleModel, transactionDate);
     }
@@ -405,7 +411,14 @@ public final class ProgressiveEMICalculator implements EMICalculator {
             return;
         }
         Optional<RepaymentPeriod> repaymentPeriod = findRepaymentPeriod(scheduleModel, repaymentPeriodFromDate, repaymentPeriodDueDate);
-        repaymentPeriod.ifPresent(rp -> rp.addPaidPrincipalAmount(principalAmount));
+        // Amend payment amount if outstanding is lower
+        Money amendedPrincipalAmount = null;
+        if (scheduleModel.getTotalPaidPrincipal().plus(principalAmount)
+                .isGreaterThan(scheduleModel.getTotalDuePrincipal().plus(scheduleModel.getTotalCreditedPrincipal()))) {
+            amendedPrincipalAmount = scheduleModel.getTotalDuePrincipal().minus(scheduleModel.getTotalPaidPrincipal());
+        }
+        Money finalPrincipalAmount = amendedPrincipalAmount != null ? amendedPrincipalAmount : principalAmount;
+        repaymentPeriod.ifPresent(rp -> rp.addPaidPrincipalAmount(finalPrincipalAmount));
         // If it is paid late, we need to calculate with the period due date
         LocalDate balanceCorrectionDate = DateUtils.isBefore(repaymentPeriodDueDate, transactionDate) ? repaymentPeriodDueDate
                 : transactionDate;
@@ -500,40 +513,72 @@ public final class ProgressiveEMICalculator implements EMICalculator {
     @NotNull
     public PeriodDueDetails getDueAmounts(@NotNull ProgressiveLoanInterestScheduleModel scheduleModel, @NotNull LocalDate periodFromDate,
             @NotNull LocalDate periodDueDate, @NotNull LocalDate targetDate) {
+
         ProgressiveLoanInterestScheduleModel recalculatedScheduleModelTillDate = recalculateScheduleModelTillDate(scheduleModel,
                 targetDate);
+
         RepaymentPeriod repaymentPeriod = recalculatedScheduleModelTillDate
                 .findRepaymentPeriodByFromAndDueDate(periodFromDate, periodDueDate).orElseThrow();
+
         long notFullyRepaidRepaymentPeriodCount = recalculatedScheduleModelTillDate.repaymentPeriods().stream()
                 .filter(rp -> !rp.isFullyPaid()).count();
-        boolean multiplePeriodIsUnpaid = notFullyRepaidRepaymentPeriodCount > 1L;
-        boolean onePeriodIsUnpaid = notFullyRepaidRepaymentPeriodCount == 1L;
-        if (!targetDate.isAfter(repaymentPeriod.getFromDate())) {
-            if (multiplePeriodIsUnpaid) {
-                repaymentPeriod.setEmi(repaymentPeriod.getOriginalEmi());
-                Money totalOutstandingPrincipal = recalculatedScheduleModelTillDate.getTotalOutstandingPrincipal();
-                Money outstandingPrincipal = repaymentPeriod.getOutstandingPrincipal();
-                // If there are less outstanding principal than anticipated
-                Money emiAdjustment = MathUtil.negativeToZero(outstandingPrincipal.minus(totalOutstandingPrincipal));
-                repaymentPeriod.setEmi(repaymentPeriod.getEmi().minus(emiAdjustment));
-            } else if (repaymentPeriod.isFullyPaid() && onePeriodIsUnpaid) {
-                repaymentPeriod.setEmi(MathUtil.min(repaymentPeriod.getOriginalEmi(), //
-                        recalculatedScheduleModelTillDate.getTotalDuePrincipal() //
-                                .minus(recalculatedScheduleModelTillDate.getTotalPaidPrincipal()) //
-                                .add(repaymentPeriod.getPaidPrincipal()) //
-                                .add(repaymentPeriod.getDueInterest()),
-                        false)); //
-            }
-        }
-        Money duePrincipal = repaymentPeriod.getDuePrincipal();
+
+        boolean isVertical = scheduleModel.loanProductRelatedDetail()
+                .getLoanScheduleProcessingType() == LoanScheduleProcessingType.VERTICAL;
+
+        adjustEmiIfRequired(repaymentPeriod, recalculatedScheduleModelTillDate, targetDate, notFullyRepaidRepaymentPeriodCount);
+
+        Money duePrincipal = isVertical && notFullyRepaidRepaymentPeriodCount > 1
+                ? repaymentPeriod.getEmiPlusCreditedAmountsPlusFutureUnrecognizedInterest()
+                : repaymentPeriod.getDuePrincipal();
+
         Money dueInterest = repaymentPeriod.getDueInterest();
-        if (scheduleModel.loanProductRelatedDetail().getLoanScheduleProcessingType() == LoanScheduleProcessingType.VERTICAL
-                && notFullyRepaidRepaymentPeriodCount > 1) {
-            duePrincipal = repaymentPeriod.getEmiPlusCreditedAmountsPlusFutureUnrecognizedInterest();
+
+        if (!isVertical) {
+            return new PeriodDueDetails(repaymentPeriod.getEmi(), duePrincipal, dueInterest);
         }
-        return new PeriodDueDetails(repaymentPeriod.getEmi(), //
-                duePrincipal, //
-                dueInterest); //
+
+        Money calculatedDuePrincipal = capDueAmount(duePrincipal, recalculatedScheduleModelTillDate.getTotalDuePrincipal(),
+                recalculatedScheduleModelTillDate.getTotalPaidPrincipal(), repaymentPeriod.getPaidPrincipal());
+
+        Money calculatedDueInterest = capDueAmount(dueInterest, recalculatedScheduleModelTillDate.getTotalDueInterest(),
+                recalculatedScheduleModelTillDate.getTotalPaidInterest(), repaymentPeriod.getPaidInterest());
+
+        return new PeriodDueDetails(repaymentPeriod.getEmi(), calculatedDuePrincipal, calculatedDueInterest);
+    }
+
+    private void adjustEmiIfRequired(RepaymentPeriod repaymentPeriod,
+            ProgressiveLoanInterestScheduleModel recalculatedScheduleModelTillDate, LocalDate targetDate,
+            long notFullyRepaidRepaymentPeriodCount) {
+
+        if (targetDate.isAfter(repaymentPeriod.getFromDate())) {
+            return;
+        }
+
+        if (notFullyRepaidRepaymentPeriodCount > 1L) {
+            repaymentPeriod.setEmi(repaymentPeriod.getOriginalEmi());
+
+            Money emiAdjustment = MathUtil.negativeToZero(
+                    repaymentPeriod.getOutstandingPrincipal().minus(recalculatedScheduleModelTillDate.getTotalOutstandingPrincipal()));
+
+            repaymentPeriod.setEmi(repaymentPeriod.getEmi().minus(emiAdjustment));
+            return;
+        }
+
+        if (repaymentPeriod.isFullyPaid() && notFullyRepaidRepaymentPeriodCount == 1L) {
+            repaymentPeriod.setEmi(MathUtil.min(repaymentPeriod.getOriginalEmi(),
+                    recalculatedScheduleModelTillDate.getTotalDuePrincipal()
+                            .minus(recalculatedScheduleModelTillDate.getTotalPaidPrincipal()).add(repaymentPeriod.getPaidPrincipal())
+                            .add(repaymentPeriod.getDueInterest()),
+                    false));
+        }
+    }
+
+    private Money capDueAmount(Money dueAmount, Money totalDueAmount, Money totalPaidAmount, Money paidAmount) {
+        Money maximumAmount = totalDueAmount.minus(totalPaidAmount);
+        maximumAmount = maximumAmount.isLessThan(paidAmount) ? paidAmount : maximumAmount;
+
+        return maximumAmount.isLessThan(dueAmount) ? maximumAmount : dueAmount;
     }
 
     @Override
@@ -1088,29 +1133,28 @@ public final class ProgressiveEMICalculator implements EMICalculator {
         });
     }
 
+    boolean isPeriodCollapsableStubPeriod(RepaymentPeriod rp) {
+        return rp.isReAgedEarlyRepaymentHolder() && rp.getEmi().isZero() && rp.getDuePrincipal().isZero() && rp.getDueInterest().isZero();
+    }
+
     private void collapseIntermediateStubPeriods(final ProgressiveLoanInterestScheduleModel scheduleModel) {
         final List<RepaymentPeriod> periods = scheduleModel.repaymentPeriods();
         if (periods.size() <= 1) {
             return;
         }
-        // Only collapse if ALL periods are zero-EMI stubs (no principal due, no interest due, no paid amounts).
-        // This handles the repeated re-aging case where each re-age leaves behind a 1-day stub period,
-        // without affecting legitimate paid installments in multi-disbursement scenarios.
-        final boolean allPeriodsAreStubs = periods.stream()
-                .allMatch(rp -> rp.getEmi().isZero() && rp.getDuePrincipal().isZero() && rp.getDueInterest().isZero());
-        if (!allPeriodsAreStubs) {
-            return;
+        for (int i = 0; i < periods.size(); i++) {
+            RepaymentPeriod currentPeriod = periods.get(i);
+            if (isPeriodCollapsableStubPeriod(currentPeriod)) {
+                // look Ahead
+                int lookAheadIndex = i + 1;
+                while (lookAheadIndex < periods.size() && isPeriodCollapsableStubPeriod(periods.get(lookAheadIndex))) {
+                    RepaymentPeriod removedPeriod = periods.remove(lookAheadIndex);
+                    currentPeriod.setDueDate(removedPeriod.getDueDate());
+                    currentPeriod.getInterestPeriods().getLast().setDueDate(removedPeriod.getDueDate());
+                    calculateRateFactorForRepaymentPeriod(currentPeriod, scheduleModel);
+                }
+            }
         }
-        final RepaymentPeriod firstPeriod = periods.getFirst();
-        final RepaymentPeriod lastPeriod = periods.getLast();
-        final LocalDate lastDueDate = lastPeriod.getDueDate();
-
-        firstPeriod.setDueDate(lastDueDate);
-        firstPeriod.getInterestPeriods().getLast().setDueDate(lastDueDate);
-
-        periods.subList(1, periods.size()).clear();
-
-        calculateRateFactorForRepaymentPeriod(firstPeriod, scheduleModel);
     }
 
     private void calculateLastUnpaidRepaymentPeriodEMI(ProgressiveLoanInterestScheduleModel scheduleModel, LocalDate tillDate) {
@@ -1131,6 +1175,10 @@ public final class ProgressiveEMICalculator implements EMICalculator {
 
         Optional<RepaymentPeriod> findLastUnpaidRepaymentPeriod = scheduleModel.repaymentPeriods().stream().filter(rp -> !rp.isFullyPaid())
                 .reduce((first, second) -> second);
+        if (findLastUnpaidRepaymentPeriod.isEmpty() && scheduleModel.getTotalPaidPrincipal().isZero()) {
+            findLastUnpaidRepaymentPeriod = scheduleModel.repaymentPeriods().stream().reduce((first, second) -> second)
+                    .filter(rp -> !rp.getInterestPeriods().isEmpty()).filter(rp -> rp.getOutstandingLoanBalance().isGreaterThanZero());
+        }
 
         findLastUnpaidRepaymentPeriod.ifPresent(repaymentPeriod -> {
             repaymentPeriod.setFutureUnrecognizedInterest(scheduleModel.zero());
@@ -1265,7 +1313,6 @@ public final class ProgressiveEMICalculator implements EMICalculator {
      *
      * @param interestRate
      *            Interest Rate in Percentage
-     *
      * @return Rate Interest Rate in fraction format
      */
     private BigDecimal calcNominalInterestRatePercentage(final BigDecimal interestRate, MathContext mc) {
@@ -1281,12 +1328,15 @@ public final class ProgressiveEMICalculator implements EMICalculator {
     }
 
     private boolean isPeriodContainsFeb29(final LocalDate repaymentPeriodFromDate, final LocalDate repaymentPeriodDueDate) {
-        if (repaymentPeriodFromDate.isLeapYear()) {
-            final LocalDate leapDay = LocalDate.of(repaymentPeriodFromDate.getYear(), 2, 29);
-            return DateUtils.isDateInRangeFromExclusiveToInclusive(leapDay, repaymentPeriodFromDate, repaymentPeriodDueDate);
-        } else {
-            return false;
+        for (int year = repaymentPeriodFromDate.getYear(); year <= repaymentPeriodDueDate.getYear(); year++) {
+            if (Year.isLeap(year)) {
+                final LocalDate leapDay = LocalDate.of(year, 2, 29);
+                if (DateUtils.isDateInRangeFromExclusiveToInclusive(leapDay, repaymentPeriodFromDate, repaymentPeriodDueDate)) {
+                    return true;
+                }
+            }
         }
+        return false;
     }
 
     private Integer numberOfDaysFeb29PeriodOnly(final LocalDate repaymentPeriodFromDate, final LocalDate repaymentPeriodDueDate) {
@@ -1577,7 +1627,7 @@ public final class ProgressiveEMICalculator implements EMICalculator {
         // already repaid principals should be subtracted from total disbursed amount to calculate correct EMI.
         Money alreadyRepaidPrincipals = firstRepaymentPeriod.getPrevious()
                 .map(rp -> rp.calculateTotalDisbursedAndCapitalizedIncomeAmountTillGivenPeriod(null).minus(rp.getOutstandingLoanBalance()))
-                .orElse(null);
+                .orElse(Money.zero(currency));
         Money total = firstRepaymentPeriod
                 .calculateTotalDisbursedAndCapitalizedIncomeAmountTillGivenPeriod(firstRepaymentPeriod.getLastInterestPeriod())
                 .plus(sumOfInterest).minus(alreadyRepaidPrincipals);
@@ -1809,19 +1859,14 @@ public final class ProgressiveEMICalculator implements EMICalculator {
      *
      * @param interestRate
      *            Rate of Interest
-     *
      * @param repaymentEvery
      *            Repaid Every
-     *
      * @param daysInYear
      *            Days is Year based on DaysInYear enum
-     *
      * @param actualDaysInPeriod
      *            Always the actual number of days in the actual period
-     *
      * @param calculatedDaysInPeriod
      *            Calculated days in Period (It has importance related to Reschedule)
-     *
      * @return Rate Factor for period
      */
     private BigDecimal rateFactorByRepaymentEveryDay(final BigDecimal interestRate, final BigDecimal repaymentEvery,
@@ -1839,19 +1884,14 @@ public final class ProgressiveEMICalculator implements EMICalculator {
      *
      * @param interestRate
      *            Rate of Interest
-     *
      * @param repaymentEvery
      *            Repaid Every
-     *
      * @param daysInYear
      *            Days is Year based on DaysInYear enum
-     *
      * @param actualDaysInPeriod
      *            Always the actual number of days in the actual period
-     *
      * @param calculatedDaysInPeriod
      *            Calculated days in Period (It has importance related to Reschedule)
-     *
      * @return Rate Factor for period
      */
     private BigDecimal rateFactorByRepaymentEveryWeek(final BigDecimal interestRate, final BigDecimal repaymentEvery,
@@ -1869,22 +1909,16 @@ public final class ProgressiveEMICalculator implements EMICalculator {
      *
      * @param interestRate
      *            Rate of Interest
-     *
      * @param repaymentEvery
      *            Repaid Every
-     *
      * @param daysInMonth
      *            Days in Month based on DaysInMonth enum
-     *
      * @param daysInYear
      *            Days is Year based on DaysInYear enum
-     *
      * @param actualDaysInPeriod
      *            Always the actual number of days in the actual period
-     *
      * @param calculatedDaysInPeriod
      *            Calculated days in Period (It has importance related to Reschedule)
-     *
      * @return Rate Factor for period
      */
     BigDecimal rateFactorByRepaymentEveryMonth(final BigDecimal interestRate, final BigDecimal repaymentEvery, final BigDecimal daysInMonth,
@@ -1903,22 +1937,16 @@ public final class ProgressiveEMICalculator implements EMICalculator {
      *
      * @param interestRate
      *            Rate of Interest
-     *
      * @param repaymentPeriodMultiplierInDays
      *            Multiplier number in days of the repayment every parameter
-     *
      * @param repaymentEvery
      *            Repaid Every
-     *
      * @param daysInYear
      *            Days is Year based on DaysInYear enum
-     *
      * @param actualDaysInPeriod
      *            Always the actual number of days in the actual period
-     *
      * @param calculatedDaysInPeriod
      *            Calculated days in Period (It has importance related to Reschedule)
-     *
      * @return Rate Factor for period
      */
     private BigDecimal rateFactorByRepaymentPeriod(final BigDecimal interestRate, final BigDecimal repaymentPeriodMultiplierInDays,
@@ -1959,7 +1987,6 @@ public final class ProgressiveEMICalculator implements EMICalculator {
      * fn = 1 + fnValueFrom * rateFactorEnd
      *
      * @param previousFnValue
-     *
      * @param currentRateFactor
      *
      */
@@ -2015,6 +2042,7 @@ public final class ProgressiveEMICalculator implements EMICalculator {
     private void accelerateMaturityDateTo(ProgressiveLoanInterestScheduleModel interestSchedule, LocalDate transactionDate) {
         Optional<RepaymentPeriod> repaymentPeriod = interestSchedule.findRepaymentPeriod(transactionDate);
         if (repaymentPeriod.isPresent()) {
+            repaymentPeriod.get().setReAgedEarlyRepaymentHolder(true);
             if (!repaymentPeriod.get().getDueDate().isEqual(transactionDate)) {
                 accelerateRepaymentDueDateTo(interestSchedule, repaymentPeriod.get(), transactionDate);
             }
@@ -2081,13 +2109,13 @@ public final class ProgressiveEMICalculator implements EMICalculator {
             rp.setInterestMovedDownward(true);
         });
 
-        collapseIntermediateStubPeriods(interestSchedule);
-
         if (!originalMaturityDate.isBefore(transactionDate)) {
             createRepaymentPeriodForEarlyRepaidAmountsDuringReAgeing(interestSchedule,
                     paidBalancesFromTransactionDate.getOutstandingPrincipal(), paidBalancesFromTransactionDate.getOutstandingInterest(),
                     true);
         }
+
+        collapseIntermediateStubPeriods(interestSchedule);
 
         updateModelForReageEqualAmortization(interestSchedule, reageParameter, reAgedRepaymentPeriods);
 
