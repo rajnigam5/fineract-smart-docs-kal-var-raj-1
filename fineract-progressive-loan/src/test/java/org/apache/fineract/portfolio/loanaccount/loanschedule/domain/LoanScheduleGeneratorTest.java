@@ -49,6 +49,7 @@ class LoanScheduleGeneratorTest {
     private static final CurrencyData CURRENCY = APPLICATION_CURRENCY.toData();
     private static final BigDecimal DISBURSEMENT_AMOUNT = BigDecimal.valueOf(192.22);
     private static final BigDecimal DISBURSEMENT_AMOUNT_100 = BigDecimal.valueOf(100);
+    private static final BigDecimal DISBURSEMENT_CHARGE = BigDecimal.valueOf(10.0);
     private static final BigDecimal NOMINAL_INTEREST_RATE = BigDecimal.valueOf(9.99);
     private static final int NUMBER_OF_REPAYMENTS = 6;
     private static final int REPAYMENT_FREQUENCY = 1;
@@ -168,4 +169,36 @@ class LoanScheduleGeneratorTest {
         assertEquals(0, expectedTotalDue.compareTo(period.getTotalDueAmount()));
         assertEquals(0, expectedOutstandingLoanBalance.compareTo(period.getOutstandingLoanBalance()));
     }
+
+    @Test
+    void testGenerateLoanScheduleWithDisbursementCharges() {
+        LoanRepaymentScheduleModelData modelData = new LoanRepaymentScheduleModelData(LocalDate.of(2024, 1, 1), CURRENCY,
+                DISBURSEMENT_AMOUNT, DISBURSEMENT_DATE, NUMBER_OF_REPAYMENTS, REPAYMENT_FREQUENCY, REPAYMENT_FREQUENCY_TYPE,
+                NOMINAL_INTEREST_RATE, false, DaysInMonthType.DAYS_30, DaysInYearType.DAYS_360, null, null, null, false, null,
+                InterestMethod.DECLINING_BALANCE, true, false);
+
+        ScheduledDateGenerator scheduledDateGenerator = new DefaultScheduledDateGenerator();
+        ProgressiveLoanScheduleGenerator generator = new ProgressiveLoanScheduleGenerator(scheduledDateGenerator, emiCalculator,
+                interestScheduleModelRepositoryWrapperMock);
+        generator.setLoanTransactionProcessingService(loanTransactionProcessingService);
+
+        LoanSchedulePlan loanSchedule = generator.generate(mc, modelData);
+
+        BigDecimal totalPrincipal = BigDecimal.ZERO;
+        BigDecimal totalInterest = BigDecimal.ZERO;
+        BigDecimal totalDueAmount = BigDecimal.ZERO;
+
+        for (var period : loanSchedule.getPeriods()) {
+            if (period instanceof LoanSchedulePlanRepaymentPeriod repayment) {
+                totalPrincipal = totalPrincipal.add(repayment.getPrincipalAmount());
+                totalInterest = totalInterest.add(repayment.getInterestAmount());
+                totalDueAmount = totalDueAmount.add(repayment.getTotalDueAmount());
+            }
+        }
+
+        BigDecimal expected = totalPrincipal.add(totalInterest).stripTrailingZeros();
+        BigDecimal actual = totalDueAmount.stripTrailingZeros();
+        assertEquals(expected, actual, "Total due amount including charges does not match!");
+    }
+
 }

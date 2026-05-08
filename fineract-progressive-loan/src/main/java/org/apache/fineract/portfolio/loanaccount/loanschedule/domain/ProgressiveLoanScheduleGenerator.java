@@ -87,7 +87,6 @@ public class ProgressiveLoanScheduleGenerator implements LoanScheduleGenerator {
     public LoanScheduleModel generate(final MathContext mc, final LoanApplicationTerms loanApplicationTerms,
             final Set<LoanCharge> loanCharges, final HolidayDetailDTO holidayDetailDTO) {
 
-        // determine the total charges due at time of disbursement
         final BigDecimal chargesDueAtTimeOfDisbursement = deriveTotalChargesDueAtTimeOfDisbursement(loanCharges);
 
         final CurrencyData currency = loanApplicationTerms.getCurrency();
@@ -98,11 +97,8 @@ public class ProgressiveLoanScheduleGenerator implements LoanScheduleGenerator {
         final LoanScheduleParams scheduleParams = LoanScheduleParams.createLoanScheduleParams(currency,
                 Money.of(currency, chargesDueAtTimeOfDisbursement, mc), periodStartDate, Money.zero(currency, mc), mc);
 
-        // charges which depends on total loan interest will be added to this
-        // set and handled separately after all installments generated
         final Set<LoanCharge> nonCompoundingCharges = separateTotalCompoundingPercentageCharges(loanCharges);
 
-        // generate list of proposed schedule due dates
         final List<LoanScheduleModelRepaymentPeriod> expectedRepaymentPeriods = scheduledDateGenerator.generateRepaymentPeriods(mc,
                 periodStartDate, loanApplicationTerms, holidayDetailDTO);
         final ProgressiveLoanInterestScheduleModel interestScheduleModel = emiCalculator.generatePeriodInterestScheduleModel(
@@ -133,7 +129,6 @@ public class ProgressiveLoanScheduleGenerator implements LoanScheduleGenerator {
 
                         scheduleParams.addTotalCumulativePrincipal(principalDue);
                         scheduleParams.addTotalCumulativeInterest(interestDue);
-                        // add everything
                         scheduleParams.addTotalRepaymentExpected(principalDue.plus(interestDue, mc));
                     });
 
@@ -201,7 +196,6 @@ public class ProgressiveLoanScheduleGenerator implements LoanScheduleGenerator {
                 transactionDate);
         ProgressiveLoanInterestScheduleModel model = savedModel.orElseThrow();
         OutstandingDetails outstandingAmounts = emiCalculator.getOutstandingAmountsTillDate(model, transactionDate);
-        // TODO: We should add all the past due outstanding amounts as well
 
         OutstandingAmountsDTO result = new OutstandingAmountsDTO(currency) //
                 .principal(outstandingAmounts.getOutstandingPrincipal()) //
@@ -214,7 +208,6 @@ public class ProgressiveLoanScheduleGenerator implements LoanScheduleGenerator {
                 result.plusPrincipal(installment.getPrincipalOutstanding(loan.getCurrency()));
             }
         }
-        // We need to deduct any paid amount if there is no interest recalculation
         if (!loan.isInterestRecalculationEnabled()) {
             BigDecimal paidInterest = installments.stream().map(LoanRepaymentScheduleInstallment::getInterestPaid).reduce(BigDecimal.ZERO,
                     BigDecimal::add);
@@ -253,8 +246,6 @@ public class ProgressiveLoanScheduleGenerator implements LoanScheduleGenerator {
         ProgressiveLoanInterestScheduleModel model = savedModel.orElseThrow();
         return emiCalculator.getPeriodInterestTillDate(model, installment.getFromDate(), installment.getDueDate(), targetDate, false, true);
     }
-
-    // Private, internal methods
 
     private List<DisbursementData> getSortedDisbursementList(LoanApplicationTerms loanApplicationTerms) {
         final List<DisbursementData> disbursementDataList = new ArrayList<>(loanApplicationTerms.getDisbursementDatas());
@@ -317,8 +308,6 @@ public class ProgressiveLoanScheduleGenerator implements LoanScheduleGenerator {
                     .disbursement(disbursementData.disbursementDate(), disbursedAmount, chargesDueAtTimeOfDisbursement);
             periods.add(disbursementPeriod);
 
-            // validation check for amount not exceeds specified max
-            // amount as per the configuration
             if (loanApplicationTerms.isMultiDisburseLoan() && loanApplicationTerms.getMaxOutstandingBalance() != null) {
                 Money maxOutstandingBalance = loanApplicationTerms.getMaxOutstandingBalanceMoney();
                 if (outstandingBalance.plus(disbursedAmount).isGreaterThan(maxOutstandingBalance)) {
