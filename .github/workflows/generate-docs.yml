@@ -1,0 +1,32 @@
+name: Generate Smart Documentation
+
+on:
+  schedule:
+    - cron: '0 0 1 */6 *'   # Every 6 months (Jan 1, Jul 1)
+  workflow_dispatch:          # Also allow manual trigger (great for demo!)
+
+jobs:
+  generate-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install anthropic boto3 tiktoken
+
+      - name: Generate documentation
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET_NAME }}
+        run: python scripts/doc_generator.py
+
+      - name: Confirm upload
+        run: echo "Docs uploaded to S3 successfully"
