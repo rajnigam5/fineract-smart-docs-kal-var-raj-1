@@ -1,32 +1,107 @@
+# ──────────────────────────────────────────────────────────────
+#  .github/workflows/generate-docs.yml
+#
+#  Smart Documentation Generator — GitHub Actions Workflow
+#
+#  Triggers
+#  ────────
+#    • Scheduled      : 1st of January and July at 00:00 UTC
+#    • Manual UI      : Actions → Run workflow
+#    • Webhook / API  : POST to GitHub workflow dispatch endpoint
+#                       (called from the trigger web page)
+#
+#  Required GitHub Secrets (Settings → Secrets → Actions)
+#  ──────────────────────────────────────────────────────
+#    ANTHROPIC_API_KEY       Anthropic Claude API key
+#    AWS_ACCESS_KEY_ID       AWS IAM access key
+#    AWS_SECRET_ACCESS_KEY   AWS IAM secret key
+#    S3_BUCKET               Target S3 bucket name
+# ──────────────────────────────────────────────────────────────
+
 name: Generate Smart Documentation
 
 on:
+  # ── Every 6 months ──────────────────────────────────────────
   schedule:
-    - cron: '0 0 1 */6 *'   # Every 6 months (Jan 1, Jul 1)
-  workflow_dispatch:          # Also allow manual trigger (great for demo!)
+    - cron: "0 0 1 1,7 *"
+
+  # ── Manual trigger from UI or API (trigger web page) ────────
+  workflow_dispatch:
+    inputs:
+      target_repo_url:
+        description: "Full URL of the repo to document"
+        required: true
+        default: "https://github.com/apache/fineract"
+      project_name:
+        description: "Display name shown in the HTML output"
+        required: true
+        default: "Apache Fineract"
+      llm_mode:
+        description: "LLM to use: claude or local"
+        required: true
+        default: "claude"
+        type: choice
+        options:
+          - claude
+          - local
+
+env:
+  PYTHON_VERSION: "3.11"
 
 jobs:
   generate-docs:
+    name: Generate & Upload Documentation
     runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
+    timeout-minutes: 60
 
-      - name: Set up Python
+    steps:
+      # ── 1. Checkout THIS repo (contains the scripts) ─────────
+      - name: Checkout pipeline repo
+        uses: actions/checkout@v4
+        with:
+          path: pipeline
+
+      # ── 2. Clone the TARGET repo to document ─────────────────
+      - name: Clone target repository
+        run: |
+          echo "Cloning target repo: ${{ github.event.inputs.target_repo_url }}"
+          git clone --depth=1 ${{ github.event.inputs.target_repo_url }} target_repo
+          echo "Clone complete. Files:"
+          ls target_repo
+
+      # ── 3. Python setup ──────────────────────────────────────
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+          cache-dependency-path: pipeline/scripts/requirements.txt
 
-      - name: Install dependencies
-        run: pip install anthropic boto3 tiktoken
+      # ── 4. Install dependencies ──────────────────────────────
+      - name: Install Python dependencies
+        run: pip install -r pipeline/scripts/requirements.txt
 
+      # ── 5. Run the doc generator ─────────────────────────────
       - name: Generate documentation
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          ANTHROPIC_API_KEY:     ${{ secrets.ANTHROPIC_API_KEY }}
+          AWS_ACCESS_KEY_ID:     ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          S3_BUCKET: ${{ secrets.S3_BUCKET_NAME }}
-        run: python scripts/doc_generator.py
+          AWS_REGION:            "us-east-1"
+          S3_BUCKET:             ${{ secrets.S3_BUCKET }}
+          LLM_MODE:              ${{ github.event.inputs.llm_mode || 'claude' }}
+          REPO_PATH:             ${{ github.workspace }}/target_repo
+          PROJECT_NAME:          ${{ github.event.inputs.project_name || 'Apache Fineract' }}
+        run: python pipeline/scripts/doc_generator.py
 
-      - name: Confirm upload
-        run: echo "Docs uploaded to S3 successfully"
+      # ── 6. Summary ───────────────────────────────────────────
+      - name: Confirm completion
+        run: |
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "  Documentation generation complete"
+          echo "  Target repo : ${{ github.event.inputs.target_repo_url }}"
+          echo "  Project     : ${{ github.event.inputs.project_name }}"
+          echo "  LLM mode    : ${{ github.event.inputs.llm_mode }}"
+          echo "  S3 bucket   : ${{ secrets.S3_BUCKET }}"
+          echo "  Run date    : $(date -u '+%Y-%m-%d %H:%M UTC')"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

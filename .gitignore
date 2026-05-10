@@ -28,5 +28,6 @@ licenses
 
 fineract-provider/src/main/generated/
 
+echo run_local.bat >> .gitignore
 **/out/
 gradleExp/
